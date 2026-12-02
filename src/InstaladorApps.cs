@@ -7,6 +7,10 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 namespace AutoInstall
 {
@@ -411,6 +415,9 @@ namespace AutoInstall
                     case Via.ODT:
                         PorOfficeDeploymentTool(log, progresso, out motivo);
                         return;
+                    case Via.GitHub:
+                        PorReleaseGitHub(alvo, m, log, progresso, out motivo);
+                        return;
                 }
             }
             catch (Exception ex)
@@ -590,6 +597,207 @@ namespace AutoInstall
             }
         }
 
+        // ------------------------------------------------------------------
+        // Release oficial no GitHub (projetos de codigo aberto fora do winget)
+        // ------------------------------------------------------------------
+
+        public class AssetRelease
+        {
+            public string Tag;
+            public string Nome;
+            public string Url;
+            public long Tamanho;
+            public string Sha256;   // null quando o GitHub nao publicou o digest
+        }
+
+        // Escolhe, na resposta de /releases/latest, o asset cujo nome casa com
+        // o padrao. "latest" ja exclui rascunhos e pre-releases.
+        public static AssetRelease EscolherAsset(string json, string padrao)
+        {
+            var dados = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            if (dados == null) return null;
+            object pre;
+            if (dados.TryGetValue("prerelease", out pre) && pre is bool && (bool)pre) return null;
+            object tag;
+            dados.TryGetValue("tag_name", out tag);
+            object lista;
+            if (!dados.TryGetValue("assets", out lista) || !(lista is System.Collections.ArrayList)) return null;
+            var re = new Regex(padrao, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            foreach (object o in (System.Collections.ArrayList)lista)
+            {
+                var a = o as Dictionary<string, object>;
+                if (a == null) continue;
+                string nome = a.ContainsKey("name") ? a["name"] as string : null;
+                if (nome == null || !re.IsMatch(nome)) continue;
+                var r = new AssetRelease();
+                r.Tag = tag as string;
+                r.Nome = nome;
+                r.Url = a.ContainsKey("browser_download_url") ? a["browser_download_url"] as string : null;
+                r.Tamanho = a.ContainsKey("size") ? Convert.ToInt64(a["size"], CultureInfo.InvariantCulture) : 0;
+                string digest = a.ContainsKey("digest") ? a["digest"] as string : null;
+                if (digest != null && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    r.Sha256 = digest.Substring(7).ToLowerInvariant();
+                // So aceita download servido pelo proprio GitHub.
+                if (r.Url == null || !r.Url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
+                    return null;
+                return r;
+            }
+            return null;
+        }
+
+        void PorReleaseGitHub(AppCatalogo alvo, MetodoInstalacao m, Action<string> log,
+            Action<int, string> progresso, out string motivo)
+        {
+            motivo = null;
+            string arquivo = null;
+            try
+            {
+                log(alvo.Nome + ": consultando a última release estável em github.com/" + m.Alvo + "...");
+                Tls12();
+                string json;
+                using (var wc = new WebClient())
+                {
+                    wc.Headers[HttpRequestHeader.UserAgent] = "AutoInstall-SLT";
+                    wc.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+                    wc.Encoding = Encoding.UTF8;
+                    json = wc.DownloadString("https://api.github.com/repos/" + m.Alvo + "/releases/latest");
+                }
+                AssetRelease asset = EscolherAsset(json, m.Padrao);
+                if (asset == null)
+                {
+                    motivo = "a última release estável não tem o instalador Windows esperado";
+                    log(alvo.Nome + ": " + motivo);
+                    return;
+                }
+                if (asset.Sha256 == null)
+                {
+                    motivo = "o GitHub não publicou o SHA-256 de " + asset.Nome + " — instalação recusada";
+                    log(alvo.Nome + ": " + motivo);
+                    return;
+                }
+                log(string.Format("{0}: {1} ({2}), {3:N1} MB.", alvo.Nome, asset.Nome, asset.Tag,
+                    asset.Tamanho / 1048576.0));
+
+                string ext = Path.GetExtension(asset.Nome).ToLowerInvariant();
+                arquivo = Path.Combine(Path.GetTempPath(), "slt-" + alvo.Chave + ext);
+                if (!Baixar(alvo, asset.Url, arquivo, progresso, out motivo))
+                {
+                    log(alvo.Nome + ": " + motivo);
+                    return;
+                }
+                string hash = Sha256Arquivo(arquivo);
+                if (!string.Equals(hash, asset.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    motivo = "SHA-256 do download não confere com o publicado no GitHub — descartado";
+                    log(alvo.Nome + ": " + motivo);
+                    return;
+                }
+                log(alvo.Nome + ": SHA-256 conferido com o publicado no GitHub.");
+                if (progresso != null) progresso(100, alvo.Nome + ": instalando em silêncio...");
+
+                ResultadoExec r;
+                if (ext == ".msi")
+                    r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
+                        (string.IsNullOrEmpty(m.Args) ? "" : " " + m.Args));
+                else
+                    r = Executor.Rodar(arquivo, m.Args ?? "");
+                if (r.Codigo == 0 || r.Codigo == 3010)
+                    log(alvo.Nome + ": instalador da release concluído.");
+                else
+                {
+                    motivo = "o instalador da release retornou " + r.Codigo;
+                    log(alvo.Nome + ": " + motivo + ".");
+                }
+            }
+            catch (Exception ex)
+            {
+                motivo = "falha na release do GitHub (" + ex.Message + ")";
+                log(alvo.Nome + ": " + motivo);
+            }
+            finally
+            {
+                try { if (arquivo != null && File.Exists(arquivo)) File.Delete(arquivo); }
+                catch { }
+            }
+        }
+
+        static bool Baixar(AppCatalogo alvo, string url, string arquivo,
+            Action<int, string> progresso, out string motivo)
+        {
+            motivo = null;
+            Exception falha = null;
+            using (var wc = new WebClient())
+            using (var pronto = new ManualResetEvent(false))
+            {
+                wc.Headers[HttpRequestHeader.UserAgent] = "AutoInstall-SLT";
+                wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
+                {
+                    if (progresso != null)
+                        progresso(e.ProgressPercentage, string.Format("{0}: baixando do GitHub — {1}%",
+                            alvo.Nome, e.ProgressPercentage));
+                };
+                wc.DownloadFileCompleted += delegate(object s, AsyncCompletedEventArgs e)
+                {
+                    falha = e.Error;
+                    pronto.Set();
+                };
+                wc.DownloadFileAsync(new Uri(url), arquivo);
+                pronto.WaitOne();
+            }
+            if (falha != null)
+            {
+                motivo = "falha no download (" + falha.Message + ")";
+                return false;
+            }
+            return true;
+        }
+
+        public static string Sha256Arquivo(string arquivo)
+        {
+            using (var sha = SHA256.Create())
+            using (var f = File.OpenRead(arquivo))
+            {
+                byte[] h = sha.ComputeHash(f);
+                var sb = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        // Procura o programa nas chaves de desinstalacao (64 e 32 bits, maquina
+        // e usuario atual) pelo DisplayName exato. Devolve a versao, "?" ou null.
+        public static string VersaoNoRegistro(string nome)
+        {
+            if (string.IsNullOrEmpty(nome)) return null;
+            var raizes = new RegistryHive[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser };
+            var vistas = new RegistryView[] { RegistryView.Registry64, RegistryView.Registry32 };
+            foreach (RegistryHive raiz in raizes)
+                foreach (RegistryView vista in vistas)
+                {
+                    try
+                    {
+                        using (RegistryKey baseKey = RegistryKey.OpenBaseKey(raiz, vista))
+                        using (RegistryKey un = baseKey.OpenSubKey(
+                            @"Software\Microsoft\Windows\CurrentVersion\Uninstall"))
+                        {
+                            if (un == null) continue;
+                            foreach (string sub in un.GetSubKeyNames())
+                                using (RegistryKey k = un.OpenSubKey(sub))
+                                {
+                                    if (k == null) continue;
+                                    string dn = k.GetValue("DisplayName") as string;
+                                    if (dn == null || !string.Equals(dn.Trim(), nome, StringComparison.OrdinalIgnoreCase))
+                                        continue;
+                                    string v = k.GetValue("DisplayVersion") as string;
+                                    return string.IsNullOrEmpty(v) ? "?" : v;
+                                }
+                        }
+                    }
+                    catch { }
+                }
+            return null;
+        }
+
         void PorOfficeDeploymentTool(Action<string> log, Action<int, string> progresso, out string motivo)
         {
             var office = new InstaladorOffice();
@@ -666,6 +874,11 @@ namespace AutoInstall
                 if (m.Via == Via.Winget || m.Via == Via.MSStore)
                 {
                     string v = ObterVersao(m.Alvo);
+                    if (v != null) return v;
+                }
+                if (m.Via == Via.GitHub)
+                {
+                    string v = VersaoNoRegistro(m.NomeInstalado);
                     if (v != null) return v;
                 }
             }

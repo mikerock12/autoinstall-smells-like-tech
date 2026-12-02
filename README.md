@@ -65,11 +65,12 @@ Catálogo por categorias com múltiplas estratégias de instalação:
 - Microsoft Store;
 - instalador oficial;
 - script oficial do fabricante;
-- Office Deployment Tool.
+- Office Deployment Tool;
+- release oficial no GitHub, para projetos de código aberto fora do winget.
 
 A instalação é validada pelo estado real do sistema, e não apenas pelo código de saída do instalador.
 
-São **95 aplicativos em 20 categorias**, com busca por nome, descrição ou
+São **115 aplicativos em 20 categorias**, com busca por nome, descrição ou
 finalidade (sem distinção de acentos) e filtro por categoria:
 
 - uso geral: navegadores, compactadores, documentos, PDF e digitalização,
@@ -79,7 +80,24 @@ finalidade (sem distinção de acentos) e filtro por categoria:
 - desenvolvedores e técnicos: desenvolvimento, acesso remoto, redes,
   diagnóstico e manutenção;
 - outros públicos: jogos, segurança, inteligência artificial e acessibilidade
-  (NVDA e Balabolka).
+  (NVDA e Balabolka);
+- código aberto em Rust (versão 2.5.0): o editor vetorial **TraceDraw**
+  (MIT/Apache-2.0) e o pacote **Craft da ArtCraft** (Apache-2.0) — ArtCraft,
+  ArtCraft Launcher, Craft Anything, PhotoCraft, LightCraft, VectorCraft,
+  DesignCraft, FigCraft, WordCraft, GridCraft, DeckCraft, PdfCraft, FilmCraft,
+  EffectCraft, AniCraft, SoundCraft, CADCraft, MaterialCraft e TextureCraft,
+  distribuídos nas categorias correspondentes. São projetos em fase alfa/beta.
+
+Dezesseis apps Craft saem pelo winget (`ArtCraft.*`). TraceDraw, FigCraft,
+AniCraft e ArtCraft Launcher ainda não estão no winget: o AutoInstall consulta a
+última release **estável** do repositório oficial no GitHub, escolhe o
+instalador Windows x64, só aceita download servido pelo GitHub, confere o
+SHA-256 publicado pelo GitHub (sem ele a instalação é recusada) e instala em
+silêncio. A confirmação vem do registro de desinstalação do Windows. FigCraft e
+AniCraft são instalados para todos os usuários; o ArtCraft Launcher só tem
+instalação por usuário e fica no perfil de quem executou o AutoInstall. Esses
+quatro não entram no `winget upgrade --all`; o próprio app ou o Launcher cuida
+das atualizações.
 
 **Todos visíveis** e **Limpar visíveis** afetam apenas o resultado do filtro;
 escolhas em outras categorias permanecem marcadas. Limpe a busca e selecione
