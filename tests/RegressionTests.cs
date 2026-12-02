@@ -137,6 +137,27 @@ class RegressionTests
     {
         return (T)objeto.GetType().GetField(nome, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(objeto);
     }
+    static void TestarEscolhaAsset()
+    {
+        string json = "{\"tag_name\":\"v0.57.1\",\"prerelease\":false,\"assets\":[" +
+            "{\"name\":\"tracedraw-0.57.1-windows-x86-setup.exe\",\"size\":1,\"digest\":\"sha256:aa\",\"browser_download_url\":\"https://github.com/tracedraw/tracedraw/releases/download/v0.57.1/tracedraw-0.57.1-windows-x86-setup.exe\"}," +
+            "{\"name\":\"tracedraw-0.57.1-windows-x86_64-setup.exe\",\"size\":44437391,\"digest\":\"sha256:D20BB3\",\"browser_download_url\":\"https://github.com/tracedraw/tracedraw/releases/download/v0.57.1/tracedraw-0.57.1-windows-x86_64-setup.exe\"}]}";
+        var tracedraw = Catalogo.Achar("tracedraw").Metodos[0];
+        var a = InstaladorApps.EscolherAsset(json, tracedraw.Padrao);
+        Conferir(a != null && a.Nome == "tracedraw-0.57.1-windows-x86_64-setup.exe" && a.Sha256 == "d20bb3" && a.Tag == "v0.57.1" && a.Tamanho == 44437391,
+            "Release GitHub deve escolher o setup x86_64 e ler o SHA-256");
+        Conferir(InstaladorApps.EscolherAsset(json.Replace("\"prerelease\":false", "\"prerelease\":true"), tracedraw.Padrao) == null,
+            "Pre-release nao deve ser instalada");
+        Conferir(InstaladorApps.EscolherAsset(json.Replace(",\"digest\":\"sha256:D20BB3\"", ""), tracedraw.Padrao).Sha256 == null,
+            "Asset sem digest deve ficar sem SHA-256 (instalacao recusada)");
+        Conferir(InstaladorApps.EscolherAsset(json.Replace("https://github.com/tracedraw/tracedraw/releases/download/v0.57.1/tracedraw-0.57.1-windows-x86_64", "https://exemplo.invalid/x"), tracedraw.Padrao) == null,
+            "Download fora do GitHub deve ser recusado");
+        string fig = "{\"tag_name\":\"v0.19.0\",\"prerelease\":false,\"assets\":[{\"name\":\"figcraft-0.19.0-windows-arm64.msi\",\"browser_download_url\":\"https://github.com/a\"},{\"name\":\"figcraft-0.19.0-windows-x64-symbols.zip\",\"browser_download_url\":\"https://github.com/b\"},{\"name\":\"figcraft-0.19.0-windows-x64.msi\",\"digest\":\"sha256:ff\",\"browser_download_url\":\"https://github.com/c\"}]}";
+        var f = InstaladorApps.EscolherAsset(fig, Catalogo.Achar("figcraft").Metodos[0].Padrao);
+        Conferir(f != null && f.Nome == "figcraft-0.19.0-windows-x64.msi", "FigCraft deve usar o MSI x64");
+        Conferir(Catalogo.Achar("figcraft").Vias == "release oficial no GitHub", "Rotulo da via GitHub");
+        Conferir(InstaladorApps.VersaoNoRegistro("Programa SLT inexistente 7f3c") == null, "Registro sem o programa deve dar null");
+    }
     static void TestarCatalogoETela()
     {
         Conferir(Catalogo.Apps.Select(a => a.Chave).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalogo.Apps.Length,
@@ -151,6 +172,14 @@ class RegressionTests
         Conferir(antigos.All(c => Catalogo.Achar(c) != null), "Preservar todas as chaves da versao anterior");
         Conferir(Catalogo.Apps.Where(a => a.Recomendado).Select(a => a.Chave).OrderBy(x => x).SequenceEqual(new[] { "chrome", "7zip", "office365", "acrobat", "whatsapp", "telegram", "vlc", "klite" }.OrderBy(x => x)), "Recomendados devem ser exatamente os oito apps definidos");
         Conferir(Catalogo.Achar("klite").Metodos[0].Alvo == "CodecGuide.K-LiteCodecPack.Mega", "K-Lite deve instalar a edicao Mega");
+        var craftWinget = "artcraft:ArtCraft.ArtCraft craftanything:ArtCraft.CraftAnything photocraft:ArtCraft.PhotoCraft lightcraft:ArtCraft.LightCraft vectorcraft:ArtCraft.VectorCraft designcraft:ArtCraft.DesignCraft wordcraft:ArtCraft.WordCraft gridcraft:ArtCraft.GridCraft deckcraft:ArtCraft.DeckCraft pdfcraft:ArtCraft.PdfCraft filmcraft:ArtCraft.FilmCraft effectcraft:ArtCraft.EffectCraft soundcraft:ArtCraft.SoundCraft cadcraft:ArtCraft.CadCraft materialcraft:ArtCraft.MaterialCraft texturecraft:ArtCraft.TextureCraft".Split(' ');
+        Conferir(craftWinget.All(p => { var a = Catalogo.Achar(p.Split(':')[0]); return a != null && !a.Recomendado && a.Metodos[0].Via == Via.Winget && a.Metodos[0].Alvo == p.Split(':')[1]; }),
+            "Pacote Craft da ArtCraft disponivel no winget deve usar os IDs oficiais");
+        var porGitHub = new[] { "tracedraw:tracedraw/tracedraw:TraceDraw", "figcraft:storytold/figcraft:FigCraft", "anicraft:storytold/anicraft:AniCraft", "craftlauncher:storytold/craft-launcher:ArtCraft Launcher" };
+        Conferir(porGitHub.All(p => { var x = p.Split(':'); var a = Catalogo.Achar(x[0]); return a != null && !a.Recomendado && a.Metodos.Length == 1 && a.Metodos[0].Via == Via.GitHub && a.Metodos[0].Alvo == x[1] && a.Metodos[0].NomeInstalado == x[2] && !string.IsNullOrEmpty(a.Metodos[0].Padrao); }),
+            "TraceDraw e apps Craft fora do winget devem usar a release oficial do GitHub");
+        Conferir(Catalogo.Apps.Length == 115, "Catalogo deve ter 115 aplicativos");
+        TestarEscolhaAsset();
         var js = new JavaScriptSerializer();
         var legado = js.Deserialize<Estado>("{\"Versao\":2,\"Fase\":\"updates\",\"Escolhidos\":[\"chrome\",\"acrobat\"]}");
         Conferir(legado.AvisosWindowsUpdate != null && Catalogo.Resolver(legado.Escolhidos).Count == 2,

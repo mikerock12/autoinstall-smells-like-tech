@@ -12,7 +12,10 @@ namespace AutoInstall
         MSStore,      // Alvo = id do produto na Microsoft Store (winget -s msstore)
         PowerShell,   // Alvo = comando PowerShell (o caso do "irm ... | iex")
         Direto,       // Alvo = URL do instalador oficial; Args = argumentos silenciosos
-        ODT           // Office Deployment Tool (InstaladorOffice.cs)
+        ODT,          // Office Deployment Tool (InstaladorOffice.cs)
+        GitHub        // Alvo = "dono/repositorio"; Padrao = regex do asset na ultima
+                      // release estavel; Args = argumentos silenciosos;
+                      // NomeInstalado = DisplayName que confirma a instalacao
     }
 
     public class MetodoInstalacao
@@ -20,6 +23,8 @@ namespace AutoInstall
         public Via Via;
         public string Alvo;
         public string Args;
+        public string Padrao;          // so Via.GitHub
+        public string NomeInstalado;   // so Via.GitHub
 
         public MetodoInstalacao(Via via, string alvo) { Via = via; Alvo = alvo; }
         public MetodoInstalacao(Via via, string alvo, string args) { Via = via; Alvo = alvo; Args = args; }
@@ -36,6 +41,7 @@ namespace AutoInstall
                     case Via.PowerShell: return "PowerShell";
                     case Via.Direto: return "instalador oficial";
                     case Via.ODT: return "Office Deployment Tool";
+                    case Via.GitHub: return "release oficial no GitHub";
                 }
                 return "";
             }
@@ -119,6 +125,16 @@ namespace AutoInstall
         static MetodoInstalacao Loja(string id) { return new MetodoInstalacao(Via.MSStore, id); }
         static MetodoInstalacao Direto(string url, string args) { return new MetodoInstalacao(Via.Direto, url, args); }
         static MetodoInstalacao Ps(string comando) { return new MetodoInstalacao(Via.PowerShell, comando); }
+        // Projetos de codigo aberto que publicam o instalador so nas releases
+        // do GitHub: a versao e resolvida na hora e o SHA-256 publicado pelo
+        // GitHub e conferido antes de executar.
+        static MetodoInstalacao GitHub(string repo, string padrao, string args, string nomeInstalado)
+        {
+            var m = new MetodoInstalacao(Via.GitHub, repo, args);
+            m.Padrao = padrao;
+            m.NomeInstalado = nomeInstalado;
+            return m;
+        }
 
         public static readonly AppCatalogo[] Apps = new AppCatalogo[]
         {
@@ -453,6 +469,56 @@ namespace AutoInstall
                 UTILITARIOS, false, Winget("ShareX.ShareX")),
             new AppCatalogo("localsend", "LocalSend", "Transfere arquivos entre aparelhos na mesma rede.",
                 UTILITARIOS, false, Winget("LocalSend.LocalSend")),
+
+            // ---------------- Código aberto: TraceDraw e ArtCraft ----------------
+            // TraceDraw (MIT/Apache-2.0) e o pacote Craft da ArtCraft (Apache-2.0),
+            // escritos do zero em Rust. Ainda em fase alfa/beta nos projetos.
+            new AppCatalogo("tracedraw", "TraceDraw", "Editor vetorial de código aberto; abre arquivos CDR.",
+                IMAGEM, false,
+                GitHub("tracedraw/tracedraw", @"^tracedraw-[0-9.]+-windows-x86_64-setup\.exe$",
+                    "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS", "TraceDraw")),
+            new AppCatalogo("artcraft", "ArtCraft", "Criação de imagem e vídeo com IA em cenas 2D e 3D.",
+                IA, false, Winget("ArtCraft.ArtCraft")),
+            new AppCatalogo("craftlauncher", "ArtCraft Launcher", "Instala e atualiza os apps Craft; fica no usuário atual.",
+                UTILITARIOS, false,
+                GitHub("storytold/craft-launcher", @"^artcraft-launcher-[0-9.]+-windows-x64\.msi$",
+                    null, "ArtCraft Launcher")),
+            new AppCatalogo("craftanything", "Craft Anything", "Estuda um app ou site e cria sua versão com agente de IA.",
+                IA, false, Winget("ArtCraft.CraftAnything")),
+            new AppCatalogo("photocraft", "PhotoCraft", "Editor de fotos com camadas, aberto e em Rust.",
+                IMAGEM, false, Winget("ArtCraft.PhotoCraft")),
+            new AppCatalogo("lightcraft", "LightCraft", "Revelação RAW e edição de fotos não destrutiva.",
+                IMAGEM, false, Winget("ArtCraft.LightCraft")),
+            new AppCatalogo("vectorcraft", "VectorCraft", "Ilustração vetorial de código aberto.",
+                IMAGEM, false, Winget("ArtCraft.VectorCraft")),
+            new AppCatalogo("designcraft", "DesignCraft", "Diagramação de páginas, revistas e impressos.",
+                IMAGEM, false, Winget("ArtCraft.DesignCraft")),
+            new AppCatalogo("figcraft", "FigCraft", "Design de interfaces e protótipos de telas.",
+                IMAGEM, false,
+                GitHub("storytold/figcraft", @"^figcraft-[0-9.]+-windows-x64\.msi$", "ALLUSERS=1", "FigCraft")),
+            new AppCatalogo("wordcraft", "WordCraft", "Processador de texto de código aberto.",
+                TEXTO, false, Winget("ArtCraft.WordCraft")),
+            new AppCatalogo("gridcraft", "GridCraft", "Planilhas de código aberto.",
+                TEXTO, false, Winget("ArtCraft.GridCraft")),
+            new AppCatalogo("deckcraft", "DeckCraft", "Apresentações de slides de código aberto.",
+                TEXTO, false, Winget("ArtCraft.DeckCraft")),
+            new AppCatalogo("pdfcraft", "PdfCraft", "Lê e edita arquivos PDF; código aberto.",
+                PDF, false, Winget("ArtCraft.PdfCraft")),
+            new AppCatalogo("filmcraft", "FilmCraft", "Editor de vídeo não linear de código aberto.",
+                VIDEO, false, Winget("ArtCraft.FilmCraft")),
+            new AppCatalogo("effectcraft", "EffectCraft", "Motion graphics e composição de vídeo.",
+                VIDEO, false, Winget("ArtCraft.EffectCraft")),
+            new AppCatalogo("anicraft", "AniCraft", "Animação 2D quadro a quadro e por linha do tempo.",
+                VIDEO, false,
+                GitHub("storytold/anicraft", @"^anicraft-[0-9.]+-windows-x64\.msi$", "ALLUSERS=1", "AniCraft")),
+            new AppCatalogo("soundcraft", "SoundCraft", "Estação de produção de áudio (DAW) aberta.",
+                AUDIO, false, Winget("ArtCraft.SoundCraft")),
+            new AppCatalogo("cadcraft", "CADCraft", "Desenho técnico e CAD de código aberto.",
+                MODELAGEM, false, Winget("ArtCraft.CadCraft")),
+            new AppCatalogo("materialcraft", "MaterialCraft", "Cria materiais 3D por nós.",
+                MODELAGEM, false, Winget("ArtCraft.MaterialCraft")),
+            new AppCatalogo("texturecraft", "TextureCraft", "Pintura de texturas direto no modelo 3D.",
+                MODELAGEM, false, Winget("ArtCraft.TextureCraft")),
         };
 
         public static bool Corresponde(AppCatalogo app, string termo, string categoria)
