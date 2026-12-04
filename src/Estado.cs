@@ -18,6 +18,7 @@ namespace AutoInstall
         public string Id { get; set; }
         public string Versao { get; set; }
         public string Status { get; set; }
+        public string Disco { get; set; }
     }
 
     // Estado persistido em ProgramData: e ele que permite continuar do ponto
@@ -59,6 +60,7 @@ namespace AutoInstall
         public bool FazerInstalacao { get; set; }
         public bool FazerAtualizacaoGeral { get; set; }
         public List<string> Escolhidos { get; set; } // chaves do Catalogo
+        public Dictionary<string, string> DiscosApps { get; set; } // chave -> letra do disco (padrao C)
         // "Sou ousado": ao terminar, mantem o desempenho maximo e configura o
         // protetor de tela. Desmarcado, volta ao plano Equilibrado.
         public bool ModoOusado { get; set; }
@@ -77,6 +79,32 @@ namespace AutoInstall
             Upgrades = new List<string>();
             Preparo = new List<string>();
             Escolhidos = new List<string>();
+            DiscosApps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public string ObterDisco(string chave)
+        {
+            if (string.IsNullOrEmpty(chave) || DiscosApps == null) return "C";
+            string valor;
+            if (DiscosApps.TryGetValue(chave, out valor))
+                return InstaladorApps.NormalizarDisco(valor);
+            foreach (KeyValuePair<string, string> par in DiscosApps)
+                if (string.Equals(par.Key, chave, StringComparison.OrdinalIgnoreCase))
+                    return InstaladorApps.NormalizarDisco(par.Value);
+            return "C";
+        }
+
+        public void DefinirDisco(string chave, string disco)
+        {
+            if (string.IsNullOrEmpty(chave)) return;
+            if (DiscosApps == null)
+                DiscosApps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string d = InstaladorApps.NormalizarDisco(disco);
+            string chaveExistente = null;
+            foreach (string k in DiscosApps.Keys)
+                if (string.Equals(k, chave, StringComparison.OrdinalIgnoreCase)) { chaveExistente = k; break; }
+            if (chaveExistente != null) DiscosApps.Remove(chaveExistente);
+            if (d != "C") DiscosApps[chave] = d;
         }
 
         public static string Pasta
@@ -107,6 +135,16 @@ namespace AutoInstall
                         if (e.Upgrades == null) e.Upgrades = new List<string>();
                         if (e.Preparo == null) e.Preparo = new List<string>();
                         if (e.Escolhidos == null) e.Escolhidos = new List<string>();
+                        if (e.DiscosApps == null)
+                            e.DiscosApps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        else
+                        {
+                            var norm = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (KeyValuePair<string, string> par in e.DiscosApps)
+                                if (!string.IsNullOrEmpty(par.Key))
+                                    norm[par.Key] = InstaladorApps.NormalizarDisco(par.Value);
+                            e.DiscosApps = norm;
+                        }
                         if (string.IsNullOrEmpty(e.Fase)) e.Fase = "selecao";
                         return e;
                     }
