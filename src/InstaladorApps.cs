@@ -328,15 +328,81 @@ namespace AutoInstall
         }
 
         // ------------------------------------------------------------------
+        // Disco de destino por aplicativo (padrao C:)
+        // ------------------------------------------------------------------
+
+        public static string NormalizarDisco(string disco)
+        {
+            if (string.IsNullOrEmpty(disco)) return "C";
+            string t = disco.Trim();
+            if (t.Length == 0) return "C";
+            char c = char.ToUpperInvariant(t[0]);
+            if (c < 'A' || c > 'Z') return "C";
+            return c.ToString();
+        }
+
+        // Retorna null para o disco C: (usa o caminho padrao do Windows/instalador)
+        // ou "<Disco>:\Program Files\<NomeSanitizado>" quando outro disco for escolhido.
+        public static string PastaDestinoNoDisco(AppCatalogo alvo, string disco)
+        {
+            string d = NormalizarDisco(disco);
+            if (d == "C" || alvo == null) return null;
+            string nome = alvo.Nome ?? alvo.Chave ?? "App";
+            int par = nome.IndexOf('(');
+            if (par > 0) nome = nome.Substring(0, par);
+            var sb = new StringBuilder();
+            char[] invalidos = Path.GetInvalidFileNameChars();
+            foreach (char ch in nome.Trim())
+            {
+                if (Array.IndexOf(invalidos, ch) >= 0) continue;
+                sb.Append(ch);
+            }
+            string limpo = sb.ToString().Trim().TrimEnd('.');
+            if (limpo.Length == 0) limpo = alvo.Chave ?? "App";
+            return d + @":\Program Files\" + limpo;
+        }
+
+        public static string ArgumentosInstaladorComDisco(string extensao, string argsBase, string pastaDestino)
+        {
+            string b = argsBase == null ? "" : argsBase.Trim();
+            if (string.IsNullOrEmpty(pastaDestino)) return b;
+            string ext = (extensao ?? "").ToLowerInvariant();
+            if (ext == ".msi")
+            {
+                string extra = string.Format("INSTALLDIR=\"{0}\" APPLICATIONFOLDER=\"{0}\" INSTALLLOCATION=\"{0}\"", pastaDestino);
+                return b.Length == 0 ? extra : b + " " + extra;
+            }
+            if (b.IndexOf("/VERYSILENT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                b.IndexOf("/SILENT", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return b + " /DIR=\"" + pastaDestino + "\"";
+            }
+            if (string.Equals(b, "/S", StringComparison.OrdinalIgnoreCase) ||
+                b.StartsWith("/S ", StringComparison.OrdinalIgnoreCase))
+            {
+                // NSIS exige /D= como ultimo argumento e sem aspas ao redor do caminho.
+                return b + " /D=" + pastaDestino;
+            }
+            return b;
+        }
+
+        // ------------------------------------------------------------------
         // Instalacao de um app do catalogo
         // ------------------------------------------------------------------
 
         // "progresso" recebe (percentual, detalhe) e pode ser nulo.
         public AppInstalado Instalar(AppCatalogo alvo, Action<string> log, Action<int, string> progresso)
         {
+            return Instalar(alvo, "C", log, progresso);
+        }
+
+        public AppInstalado Instalar(AppCatalogo alvo, string disco, Action<string> log, Action<int, string> progresso)
+        {
+            string discoEfetivo = NormalizarDisco(disco);
             var app = new AppInstalado();
             app.Nome = alvo.Nome;
             app.Id = alvo.Chave;
+            app.Disco = discoEfetivo;
 
             // Ja esta na maquina? Nao mexe.
             string jaTem = Conferir(alvo);
@@ -346,6 +412,22 @@ namespace AutoInstall
                 app.Status = "já estava instalado";
                 log(alvo.Nome + ": já estava instalado — mantido.");
                 return app;
+            }
+
+            if (discoEfetivo != "C" && !Directory.Exists(discoEfetivo + @":\"))
+            {
+                log(string.Format("{0}: disco {1}: indisponível no momento — usando o disco padrão C:.",
+                    alvo.Nome, discoEfetivo));
+                discoEfetivo = "C";
+                app.Disco = "C";
+            }
+
+            string pastaDestino = PastaDestinoNoDisco(alvo, discoEfetivo);
+            if (pastaDestino != null)
+            {
+                try { Directory.CreateDirectory(discoEfetivo + @":\Program Files"); }
+                catch { }
+                log(string.Format("{0}: disco selecionado {1}: ({2}).", alvo.Nome, discoEfetivo, pastaDestino));
             }
 
             string ultimoMotivo = null;
@@ -368,13 +450,15 @@ namespace AutoInstall
 
                 string motivo;
                 bool jaEstava;
-                Executar(alvo, m, log, progresso, out motivo, out jaEstava);
+                bool usouPadrao;
+                Executar(alvo, m, discoEfetivo, pastaDestino, log, progresso, out motivo, out jaEstava, out usouPadrao);
                 if (motivo != null) ultimoMotivo = motivo;
 
                 string versao = Conferir(alvo);
                 if (versao != null)
                 {
                     app.Versao = versao == "?" ? null : versao;
+                    if (usouPadrao) app.Disco = "C";
                     app.Status = jaEstava
                         ? "já estava instalado/atualizado"
                         : (i == 0 ? "instalado" : "instalado (" + m.Rotulo + ")");
@@ -391,32 +475,43 @@ namespace AutoInstall
 
         // Roda UM metodo. Nao decide nada sobre sucesso: quem confere e o
         // chamador, olhando a maquina.
-        void Executar(AppCatalogo alvo, MetodoInstalacao m, Action<string> log,
-            Action<int, string> progresso, out string motivo, out bool jaEstava)
+        void Executar(AppCatalogo alvo, MetodoInstalacao m, string discoEfetivo, string pastaDestino,
+            Action<string> log, Action<int, string> progresso, out string motivo, out bool jaEstava, out bool usouPadrao)
         {
             motivo = null;
             jaEstava = false;
+            usouPadrao = false;
             try
             {
                 switch (m.Via)
                 {
                     case Via.Winget:
-                        PorWinget(alvo, m, "", log, progresso, out motivo, out jaEstava);
+                        PorWinget(alvo, m, "", pastaDestino, log, progresso, out motivo, out jaEstava, out usouPadrao);
                         return;
                     case Via.MSStore:
-                        PorLoja(alvo, m, log, progresso, out motivo, out jaEstava);
+                        PorLoja(alvo, m, pastaDestino, log, progresso, out motivo, out jaEstava, out usouPadrao);
                         return;
                     case Via.PowerShell:
+                        if (discoEfetivo != "C")
+                        {
+                            log(alvo.Nome + ": o script oficial do fabricante usa o caminho padrão do sistema (C:).");
+                            usouPadrao = true;
+                        }
                         PorPowerShell(alvo, m, log, out motivo);
                         return;
                     case Via.Direto:
-                        PorInstaladorOficial(alvo, m, log, progresso, out motivo);
+                        PorInstaladorOficial(alvo, m, pastaDestino, log, progresso, out motivo);
                         return;
                     case Via.ODT:
+                        if (discoEfetivo != "C")
+                        {
+                            log(alvo.Nome + ": o Microsoft 365 Click-to-Run é instalado obrigatoriamente no disco do sistema (C:).");
+                            usouPadrao = true;
+                        }
                         PorOfficeDeploymentTool(log, progresso, out motivo);
                         return;
                     case Via.GitHub:
-                        PorReleaseGitHub(alvo, m, log, progresso, out motivo);
+                        PorReleaseGitHub(alvo, m, pastaDestino, log, progresso, out motivo);
                         return;
                 }
             }
@@ -427,12 +522,14 @@ namespace AutoInstall
             }
         }
 
-        void PorWinget(AppCatalogo alvo, MetodoInstalacao m, string extras, Action<string> log,
-            Action<int, string> progresso, out string motivo, out bool jaEstava)
+        void PorWinget(AppCatalogo alvo, MetodoInstalacao m, string extras, string pastaDestino, Action<string> log,
+            Action<int, string> progresso, out string motivo, out bool jaEstava, out bool usouPadrao)
         {
+            usouPadrao = false;
+            string argLocal = string.IsNullOrEmpty(pastaDestino) ? "" : " --location \"" + pastaDestino + "\"";
             var parse = new ParseWinget(log, progresso, alvo.Nome);
             var r = Executor.Rodar(winget,
-                "install --id " + m.Alvo + " -e --silent" + ARGS_COMUNS + extras,
+                "install --id " + m.Alvo + " -e --silent" + argLocal + ARGS_COMUNS + extras,
                 Encoding.UTF8, parse.Linha);
             motivo = parse.UltimaMensagem;
             jaEstava = SemAtualizacao(r);
@@ -451,24 +548,60 @@ namespace AutoInstall
                 log(alvo.Nome + ": hash do manifesto desatualizado — repetindo sem essa conferência...");
                 string ignorado;
                 bool ignorado2;
-                PorWinget(alvo, m, " --ignore-security-hash --force", log, progresso,
-                    out ignorado, out ignorado2);
+                bool ignorado3;
+                PorWinget(alvo, m, " --ignore-security-hash --force", pastaDestino, log, progresso,
+                    out ignorado, out ignorado2, out ignorado3);
                 if (ignorado != null) motivo = ignorado;
+                if (ignorado3) usouPadrao = true;
+                if (Conferir(alvo) != null) return;
+            }
+
+            // Alguns instaladores no winget nao suportam --location e falham
+            // quando recebem caminho personalizado. Nesse caso, tenta no padrao.
+            if (!string.IsNullOrEmpty(pastaDestino) && extras.Length == 0 && Conferir(alvo) == null)
+            {
+                log(alvo.Nome + ": este instalador não aceitou caminho personalizado — repetindo no disco padrão (C:)...");
+                string motivoPadrao;
+                bool jaEstavaPadrao;
+                bool padraoFlag;
+                PorWinget(alvo, m, "", null, log, progresso, out motivoPadrao, out jaEstavaPadrao, out padraoFlag);
+                if (motivoPadrao != null) motivo = motivoPadrao;
+                if (jaEstavaPadrao) jaEstava = true;
+                usouPadrao = true;
             }
         }
 
-        void PorLoja(AppCatalogo alvo, MetodoInstalacao m, Action<string> log,
-            Action<int, string> progresso, out string motivo, out bool jaEstava)
+        void PorLoja(AppCatalogo alvo, MetodoInstalacao m, string pastaDestino, Action<string> log,
+            Action<int, string> progresso, out string motivo, out bool jaEstava, out bool usouPadrao)
         {
+            usouPadrao = false;
+            string argLocal = string.IsNullOrEmpty(pastaDestino) ? "" : " --location \"" + pastaDestino + "\"";
             var parse = new ParseWinget(log, progresso, alvo.Nome);
             var r = Executor.Rodar(winget,
-                "install --id " + m.Alvo + " -e --source msstore" + ARGS_COMUNS,
+                "install --id " + m.Alvo + " -e --source msstore" + argLocal + ARGS_COMUNS,
                 Encoding.UTF8, parse.Linha);
             motivo = parse.UltimaMensagem;
             jaEstava = SemAtualizacao(r);
-            if (r.Codigo != 0 && !jaEstava)
-                log(string.Format("{0}: a Microsoft Store retornou 0x{1:X8}{2}", alvo.Nome, r.Codigo,
-                    motivo == null ? "" : " — " + motivo));
+            if (r.Codigo == 0 || jaEstava) return;
+
+            if (!string.IsNullOrEmpty(pastaDestino) && Conferir(alvo) == null)
+            {
+                log(alvo.Nome + ": pacote da Microsoft Store segue o volume padrão do Windows — tentando sem caminho personalizado...");
+                var parse2 = new ParseWinget(log, progresso, alvo.Nome);
+                var r2 = Executor.Rodar(winget,
+                    "install --id " + m.Alvo + " -e --source msstore" + ARGS_COMUNS,
+                    Encoding.UTF8, parse2.Linha);
+                motivo = parse2.UltimaMensagem;
+                jaEstava = SemAtualizacao(r2);
+                usouPadrao = true;
+                if (r2.Codigo != 0 && !jaEstava)
+                    log(string.Format("{0}: a Microsoft Store retornou 0x{1:X8}{2}", alvo.Nome, r2.Codigo,
+                        motivo == null ? "" : " — " + motivo));
+                return;
+            }
+
+            log(string.Format("{0}: a Microsoft Store retornou 0x{1:X8}{2}", alvo.Nome, r.Codigo,
+                motivo == null ? "" : " — " + motivo));
         }
 
         // O comando vai para um .ps1 temporario em vez da linha de comando:
@@ -514,7 +647,7 @@ namespace AutoInstall
 
         // Ultimo recurso: baixa o instalador do site do proprio fabricante,
         // sempre de um endereco que aponta para a versao mais recente.
-        void PorInstaladorOficial(AppCatalogo alvo, MetodoInstalacao m, Action<string> log,
+        void PorInstaladorOficial(AppCatalogo alvo, MetodoInstalacao m, string pastaDestino, Action<string> log,
             Action<int, string> progresso, out string motivo)
         {
             motivo = null;
@@ -566,15 +699,18 @@ namespace AutoInstall
                     progresso(100, alvo.Nome + ": instalando em silêncio...");
 
                 ResultadoExec r;
-                if (Extensao(m.Alvo).Equals(".msi", StringComparison.OrdinalIgnoreCase))
+                string extOficial = Extensao(m.Alvo);
+                string argsFinais = ArgumentosInstaladorComDisco(extOficial, m.Args, pastaDestino);
+                if (extOficial.Equals(".msi", StringComparison.OrdinalIgnoreCase))
                 {
                     log(alvo.Nome + ": instalando pelo MSI oficial, em silêncio...");
-                    r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart");
+                    r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
+                        (string.IsNullOrEmpty(argsFinais) ? "" : " " + argsFinais));
                 }
                 else
                 {
                     log(alvo.Nome + ": executando o instalador oficial em silêncio...");
-                    r = Executor.Rodar(arquivo, m.Args == null ? "" : m.Args);
+                    r = Executor.Rodar(arquivo, argsFinais);
                 }
                 // 3010 = instalou, pede reinicializacao depois
                 if (r.Codigo == 0 || r.Codigo == 3010)
@@ -645,7 +781,7 @@ namespace AutoInstall
             return null;
         }
 
-        void PorReleaseGitHub(AppCatalogo alvo, MetodoInstalacao m, Action<string> log,
+        void PorReleaseGitHub(AppCatalogo alvo, MetodoInstalacao m, string pastaDestino, Action<string> log,
             Action<int, string> progresso, out string motivo)
         {
             motivo = null;
@@ -696,11 +832,12 @@ namespace AutoInstall
                 if (progresso != null) progresso(100, alvo.Nome + ": instalando em silêncio...");
 
                 ResultadoExec r;
+                string argsGh = ArgumentosInstaladorComDisco(ext, m.Args, pastaDestino);
                 if (ext == ".msi")
                     r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
-                        (string.IsNullOrEmpty(m.Args) ? "" : " " + m.Args));
+                        (string.IsNullOrEmpty(argsGh) ? "" : " " + argsGh));
                 else
-                    r = Executor.Rodar(arquivo, m.Args ?? "");
+                    r = Executor.Rodar(arquivo, argsGh);
                 if (r.Codigo == 0 || r.Codigo == 3010)
                     log(alvo.Nome + ": instalador da release concluído.");
                 else
