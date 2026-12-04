@@ -23,6 +23,7 @@ namespace AutoInstall
 
         public TelaProgresso()
         {
+            DoubleBuffered = true;
             BackColor = Tema.Fundo;
 
             btnPausar = BotaoControle("Pausar", 596);
@@ -37,7 +38,6 @@ namespace AutoInstall
             lblAviso.Font = new Font("Segoe UI", 8.5f);
             lblAviso.ForeColor = Tema.TextoSuave;
             lblAviso.TextAlign = ContentAlignment.MiddleLeft;
-            lblAviso.SetBounds(60, 552, 520, 32);
             lblAviso.Text = "A pausa e a parada valem ao fim do item atual: uma instalação\n" +
                             "em andamento nunca é cortada no meio.";
             Controls.Add(lblAviso);
@@ -46,30 +46,25 @@ namespace AutoInstall
             lblFase.Font = new Font("Segoe UI Semibold", 17f);
             lblFase.ForeColor = Tema.Laranja;
             lblFase.TextAlign = ContentAlignment.MiddleCenter;
-            lblFase.SetBounds(0, 22, 920, 42);
             Controls.Add(lblFase);
 
             lblContagens = new Label();
             lblContagens.Font = new Font("Segoe UI", 11f);
             lblContagens.ForeColor = Tema.TextoSuave;
             lblContagens.TextAlign = ContentAlignment.MiddleCenter;
-            lblContagens.SetBounds(0, 68, 920, 26);
             Controls.Add(lblContagens);
 
             lblEtapa = new Label();
             lblEtapa.Font = new Font("Segoe UI", 10.5f);
             lblEtapa.ForeColor = Tema.Texto;
-            lblEtapa.SetBounds(60, 116, 800, 24);
             Controls.Add(lblEtapa);
 
             barra = new BarraProgresso();
-            barra.SetBounds(60, 148, 800, 30);
             Controls.Add(barra);
 
             lblDetalhe = new Label();
             lblDetalhe.Font = new Font("Segoe UI", 9.5f);
             lblDetalhe.ForeColor = Tema.TextoSuave;
-            lblDetalhe.SetBounds(60, 186, 800, 22);
             Controls.Add(lblDetalhe);
 
             caixaLog = new TextBox();
@@ -80,8 +75,38 @@ namespace AutoInstall
             caixaLog.BackColor = Tema.FundoEscuro;
             caixaLog.ForeColor = Color.FromArgb(185, 190, 196);
             caixaLog.Font = new Font("Consolas", 9f);
-            caixaLog.SetBounds(60, 222, 800, 318);
             Controls.Add(caixaLog);
+
+            Size = new Size(920, 602);
+            ReorganizarLayout();
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            if (caixaLog != null) ReorganizarLayout();
+        }
+
+        void ReorganizarLayout()
+        {
+            int w = Math.Max(560, ClientSize.Width);
+            int h = Math.Max(360, ClientSize.Height);
+            int m = Math.Max(28, Math.Min(60, w / 16));
+            int larguraUtil = w - m * 2;
+
+            lblFase.SetBounds(m, 18, larguraUtil, 40);
+            lblContagens.SetBounds(m, 62, larguraUtil, 26);
+            lblEtapa.SetBounds(m, 106, larguraUtil, 24);
+            barra.SetBounds(m, 138, larguraUtil, 30);
+            lblDetalhe.SetBounds(m, 176, larguraUtil, 22);
+
+            int yBase = h - 48;
+            btnParar.SetBounds(w - m - 124, yBase, 124, 34);
+            btnPausar.SetBounds(btnParar.Left - 14 - 124, yBase, 124, 34);
+            lblAviso.SetBounds(m, yBase - 2, Math.Max(180, btnPausar.Left - m - 14), 38);
+
+            int topoLog = 210;
+            caixaLog.SetBounds(m, topoLog, larguraUtil, Math.Max(100, yBase - topoLog - 14));
         }
 
         static Button BotaoControle(string texto, int x)
@@ -222,6 +247,9 @@ namespace AutoInstall
     {
         public event Action AoReiniciar;
 
+        readonly Label lblTitulo;
+        readonly Label lblMsg;
+        readonly Button btnReiniciar;
         readonly Label lblContagem;
         readonly Timer timer;
         int restantes = 60;
@@ -229,44 +257,44 @@ namespace AutoInstall
 
         public TelaReiniciar()
         {
+            DoubleBuffered = true;
             BackColor = Tema.Fundo;
 
-            var lblTitulo = new Label();
+            lblTitulo = new Label();
             lblTitulo.Text = "Atualizações instaladas!";
             lblTitulo.Font = new Font("Segoe UI Semibold", 17f);
             lblTitulo.ForeColor = Tema.Laranja;
             lblTitulo.TextAlign = ContentAlignment.MiddleCenter;
-            lblTitulo.SetBounds(0, 130, 920, 42);
             Controls.Add(lblTitulo);
 
-            var lblMsg = new Label();
+            lblMsg = new Label();
             lblMsg.Text = "O computador precisa reiniciar para concluir esta rodada.\n" +
                           "Depois de reiniciar, o programa abre sozinho e procura mais atualizações,\n" +
                           "repetindo até o Windows ficar 100% em dia. Deixe o computador ligado.";
             lblMsg.Font = new Font("Segoe UI", 11f);
             lblMsg.ForeColor = Tema.Texto;
             lblMsg.TextAlign = ContentAlignment.MiddleCenter;
-            lblMsg.SetBounds(60, 186, 800, 80);
             Controls.Add(lblMsg);
 
-            var btn = new Button();
-            btn.Text = "Reiniciar agora";
-            btn.Font = new Font("Segoe UI Semibold", 13f);
-            btn.FlatStyle = FlatStyle.Flat;
-            btn.FlatAppearance.BorderSize = 0;
-            btn.BackColor = Tema.Laranja;
-            btn.ForeColor = Color.FromArgb(24, 16, 6);
-            btn.SetBounds(330, 296, 260, 52);
-            btn.Cursor = Cursors.Hand;
-            btn.Click += delegate { Disparar(); };
-            Controls.Add(btn);
+            btnReiniciar = new Button();
+            btnReiniciar.Text = "Reiniciar agora";
+            btnReiniciar.Font = new Font("Segoe UI Semibold", 13f);
+            btnReiniciar.FlatStyle = FlatStyle.Flat;
+            btnReiniciar.FlatAppearance.BorderSize = 0;
+            btnReiniciar.BackColor = Tema.Laranja;
+            btnReiniciar.ForeColor = Color.FromArgb(24, 16, 6);
+            btnReiniciar.Cursor = Cursors.Hand;
+            btnReiniciar.Click += delegate { Disparar(); };
+            Controls.Add(btnReiniciar);
 
             lblContagem = new Label();
             lblContagem.Font = new Font("Segoe UI", 10f);
             lblContagem.ForeColor = Tema.TextoSuave;
             lblContagem.TextAlign = ContentAlignment.MiddleCenter;
-            lblContagem.SetBounds(0, 368, 920, 26);
             Controls.Add(lblContagem);
+
+            Size = new Size(920, 602);
+            ReorganizarLayout();
 
             timer = new Timer();
             timer.Interval = 1000;
@@ -276,6 +304,26 @@ namespace AutoInstall
                 if (restantes <= 0) { Disparar(); return; }
                 AtualizarContagem();
             };
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            if (btnReiniciar != null) ReorganizarLayout();
+        }
+
+        void ReorganizarLayout()
+        {
+            int w = Math.Max(560, ClientSize.Width);
+            int h = Math.Max(360, ClientSize.Height);
+            int m = Math.Max(28, Math.Min(60, w / 16));
+            int blocoH = 264;
+            int y = Math.Max(30, (h - blocoH) / 2);
+
+            lblTitulo.SetBounds(m, y, w - m * 2, 42);
+            lblMsg.SetBounds(m, y + 56, w - m * 2, 82);
+            btnReiniciar.SetBounds((w - 260) / 2, y + 166, 260, 52);
+            lblContagem.SetBounds(m, y + 236, w - m * 2, 26);
         }
 
         public void Iniciar()
@@ -313,14 +361,19 @@ namespace AutoInstall
         readonly TextBox caixaRelatorio;
         readonly Label lblTitulo;
         readonly Label lblSub;
+        readonly Label lblConvite;
+        readonly LinkLabel linkSite;
+        readonly LinkLabel linkInsta;
+        readonly Button btnFechar;
+        readonly LinkLabel btnRefazer;
 
         public TelaFinal(Image guaxinim)
         {
+            DoubleBuffered = true;
             BackColor = Tema.Fundo;
 
             imagem = new FadeImagem();
             imagem.Imagem = guaxinim;
-            imagem.SetBounds(0, 6, 920, 166);
             Controls.Add(imagem);
 
             lblTitulo = new Label();
@@ -328,14 +381,12 @@ namespace AutoInstall
             lblTitulo.Font = new Font("Segoe UI Semibold", 16f);
             lblTitulo.ForeColor = Tema.Laranja;
             lblTitulo.TextAlign = ContentAlignment.MiddleCenter;
-            lblTitulo.SetBounds(0, 174, 920, 36);
             Controls.Add(lblTitulo);
 
             lblSub = new Label();
             lblSub.Font = new Font("Segoe UI", 10f);
             lblSub.ForeColor = Tema.TextoSuave;
             lblSub.TextAlign = ContentAlignment.MiddleCenter;
-            lblSub.SetBounds(0, 210, 920, 22);
             Controls.Add(lblSub);
 
             caixaRelatorio = new TextBox();
@@ -347,47 +398,42 @@ namespace AutoInstall
             caixaRelatorio.BackColor = Tema.FundoEscuro;
             caixaRelatorio.ForeColor = Color.FromArgb(200, 204, 210);
             caixaRelatorio.Font = new Font("Consolas", 9f);
-            caixaRelatorio.SetBounds(60, 238, 800, 260);
             Controls.Add(caixaRelatorio);
 
-            var lblConvite = new Label();
+            lblConvite = new Label();
             lblConvite.Text = "Precisa de ajuda com o seu computador? Fale com a gente:";
             lblConvite.Font = new Font("Segoe UI", 10.5f);
             lblConvite.ForeColor = Tema.Texto;
             lblConvite.TextAlign = ContentAlignment.MiddleCenter;
-            lblConvite.SetBounds(0, 504, 920, 22);
             Controls.Add(lblConvite);
 
-            var linkSite = new LinkLabel();
+            linkSite = new LinkLabel();
             linkSite.Text = Tema.SITE_TEXTO;
             linkSite.Font = new Font("Segoe UI Semibold", 10.5f);
             linkSite.LinkColor = Tema.Laranja;
             linkSite.ActiveLinkColor = Tema.LaranjaClaro;
             linkSite.VisitedLinkColor = Tema.Laranja;
             linkSite.TextAlign = ContentAlignment.MiddleCenter;
-            linkSite.SetBounds(160, 528, 300, 24);
             linkSite.LinkClicked += delegate { Tema.AbrirSite(); };
             Controls.Add(linkSite);
 
-            var linkInsta = new LinkLabel();
+            linkInsta = new LinkLabel();
             linkInsta.Text = Tema.INSTA_TEXTO;
             linkInsta.Font = new Font("Segoe UI Semibold", 10.5f);
             linkInsta.LinkColor = Tema.Laranja;
             linkInsta.ActiveLinkColor = Tema.LaranjaClaro;
             linkInsta.VisitedLinkColor = Tema.Laranja;
             linkInsta.TextAlign = ContentAlignment.MiddleCenter;
-            linkInsta.SetBounds(460, 528, 300, 24);
             linkInsta.LinkClicked += delegate { Tema.AbrirInstagram(); };
             Controls.Add(linkInsta);
 
-            var btnFechar = new Button();
+            btnFechar = new Button();
             btnFechar.Text = "Fechar";
             btnFechar.Font = new Font("Segoe UI Semibold", 11f);
             btnFechar.FlatStyle = FlatStyle.Flat;
             btnFechar.FlatAppearance.BorderSize = 0;
             btnFechar.BackColor = Tema.Laranja;
             btnFechar.ForeColor = Color.FromArgb(24, 16, 6);
-            btnFechar.SetBounds(380, 556, 160, 38);
             btnFechar.Cursor = Cursors.Hand;
             btnFechar.Click += delegate
             {
@@ -399,16 +445,50 @@ namespace AutoInstall
             // Discreto de proposito: serve para o tecnico voltar a tela de
             // escolha e rodar outra combinacao na mesma maquina, sem competir
             // com o botao Fechar.
-            var btnRefazer = new LinkLabel();
+            btnRefazer = new LinkLabel();
             btnRefazer.Text = "Escolher etapas e rodar de novo";
             btnRefazer.Font = new Font("Segoe UI", 8.75f);
             btnRefazer.LinkColor = Tema.TextoSuave;
             btnRefazer.ActiveLinkColor = Tema.LaranjaClaro;
             btnRefazer.VisitedLinkColor = Tema.TextoSuave;
             btnRefazer.TextAlign = ContentAlignment.MiddleLeft;
-            btnRefazer.SetBounds(60, 566, 260, 20);
             btnRefazer.LinkClicked += delegate { ConfirmarRefazer(); };
             Controls.Add(btnRefazer);
+
+            Size = new Size(920, 602);
+            ReorganizarLayout();
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            if (caixaRelatorio != null) ReorganizarLayout();
+        }
+
+        void ReorganizarLayout()
+        {
+            int w = Math.Max(560, ClientSize.Width);
+            int h = Math.Max(360, ClientSize.Height);
+            int m = Math.Max(28, Math.Min(60, w / 16));
+            int larguraUtil = w - m * 2;
+
+            int alturaImg = Math.Min(166, Math.Max(82, h / 4));
+            imagem.SetBounds(0, 6, w, alturaImg);
+            lblTitulo.SetBounds(m, imagem.Bottom + 2, larguraUtil, 34);
+            lblSub.SetBounds(m, lblTitulo.Bottom, larguraUtil, 22);
+
+            int yFechar = h - 46;
+            btnFechar.SetBounds((w - 160) / 2, yFechar, 160, 38);
+            btnRefazer.SetBounds(m, yFechar + 10, Math.Max(180, btnFechar.Left - m - 12), 20);
+
+            int yLinks = yFechar - 28;
+            int larguraLink = Math.Min(300, Math.Max(180, larguraUtil / 2 - 8));
+            linkSite.SetBounds(w / 2 - larguraLink - 6, yLinks, larguraLink, 24);
+            linkInsta.SetBounds(w / 2 + 6, yLinks, larguraLink, 24);
+            lblConvite.SetBounds(m, yLinks - 24, larguraUtil, 22);
+
+            int topoCaixa = lblSub.Bottom + 8;
+            caixaRelatorio.SetBounds(m, topoCaixa, larguraUtil, Math.Max(80, lblConvite.Top - topoCaixa - 8));
         }
 
         void ConfirmarRefazer()
@@ -504,7 +584,11 @@ namespace AutoInstall
                 foreach (var app in e.Apps)
                 {
                     string versao = string.IsNullOrEmpty(app.Versao) ? "" : " — versão " + app.Versao;
-                    sb.AppendLine(string.Format("  • {0}{1} — {2}", app.Nome, versao, app.Status));
+                    string disco = (!string.IsNullOrEmpty(app.Disco) &&
+                        !string.Equals(app.Disco, "C", StringComparison.OrdinalIgnoreCase))
+                        ? " [disco " + app.Disco + ":]"
+                        : "";
+                    sb.AppendLine(string.Format("  • {0}{1}{2} — {3}", app.Nome, versao, disco, app.Status));
                 }
                 int faltando = e.Escolhidos.Count - e.Apps.Count;
                 if (faltando > 0)

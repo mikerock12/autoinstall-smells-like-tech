@@ -57,6 +57,14 @@ instalador, o hash em cache fica defasado e a instalação falha com
 
 ![Preparo dos instaladores](docs/tela-3-preparo.png)
 
+### Interface e janela (versão 2.6.0)
+
+- **Cabeçalho padronizado** no mesmo estilo escuro/laranja do aplicativo, com botões de minimizar, maximizar/restaurar e fechar, arraste pela barra superior e duplo clique para maximizar/restaurar.
+- **Ajuste automático à tela e redimensionamento pelos cantos e bordas**: todas as telas (escolha, progresso, reinicialização e relatório) acompanham o tamanho da janela, expandindo o catálogo para até 3 colunas em monitores largos.
+- **Memória da janela**: grava em `%ProgramData%\SmellsLikeTech\AutoInstall\janela.json` se foi fechada maximizada ou restaurada, junto com a posição e o tamanho na tela (reajustando automaticamente caso o monitor anterior não esteja conectado). Em `--preview`, nada é lido nem gravado.
+- **Ícones e descrição ao passar o mouse**: cada um dos 115 aplicativos exibe um ícone próprio ao lado do nome e mostra sua breve descrição, categoria, disco escolhido e via de instalação em tooltip estilizado ao parar o mouse sobre o item.
+- **Escolha do disco por aplicativo (`⋯`)**: cada aplicativo tem um selo de disco e o botão de três pontinhos (`⋯`) para escolher em qual disco local NTFS será instalado. O disco padrão é o **C:**; ao escolher outro disco (como **D:**), o AutoInstall passa o destino (`D:\Program Files\<App>`) pelo `--location` do winget ou argumentos silenciosos de MSI/Inno Setup/NSIS, com fallback transparente quando o instalador do fabricante só aceita o disco do sistema (como o Microsoft 365 Click-to-Run).
+
 ### Instalação de programas
 
 Catálogo por categorias com múltiplas estratégias de instalação:
