@@ -158,6 +158,165 @@ class RegressionTests
         Conferir(Catalogo.Achar("figcraft").Vias == "release oficial no GitHub", "Rotulo da via GitHub");
         Conferir(InstaladorApps.VersaoNoRegistro("Programa SLT inexistente 7f3c") == null, "Registro sem o programa deve dar null");
     }
+    static void TestarIconesEDiscos()
+    {
+        var hashes = new HashSet<string>();
+        foreach (AppCatalogo app in Catalogo.Apps)
+        {
+            Bitmap bmp = IconesApps.Obter(app.Chave);
+            Conferir(bmp != null && bmp.Width == IconesApps.TAMANHO && bmp.Height == IconesApps.TAMANHO,
+                "App deve ter icone 28x28: " + app.Chave);
+            int visiveis = 0;
+            int soma = 17;
+            for (int y = 0; y < bmp.Height; y += 2)
+                for (int x = 0; x < bmp.Width; x += 2)
+                {
+                    Color c = bmp.GetPixel(x, y);
+                    if (c.A > 20) visiveis++;
+                    soma = unchecked(soma * 31 + c.ToArgb());
+                }
+            Conferir(visiveis > 30, "Icone nao pode estar em branco: " + app.Chave);
+            hashes.Add(app.Chave + ":" + soma);
+        }
+        var amostra = new string[] { "chrome", "firefox", "vscode", "vlc", "steam", "whatsapp", "tracedraw", "photocraft", "blender", "chatgpt", "claude" };
+        var assinaturas = new HashSet<int>();
+        foreach (string chave in amostra)
+        {
+            Bitmap bmp = IconesApps.Obter(chave);
+            int h = 17;
+            for (int y = 0; y < bmp.Height; y += 2)
+                for (int x = 0; x < bmp.Width; x += 2)
+                    h = unchecked(h * 31 + bmp.GetPixel(x, y).ToArgb());
+            assinaturas.Add(h);
+        }
+        Conferir(assinaturas.Count == amostra.Length, "Icones de aplicativos distintos devem ter visual proprio");
+
+        var discos = DiscosInstalacao.Listar();
+        Conferir(discos.Count >= 1 && discos[0].Letra == "C" && discos[0].Padrao,
+            "Lista de discos deve trazer C: como primeira opcao e padrao");
+        Conferir(InstaladorApps.NormalizarDisco(null) == "C" && InstaladorApps.NormalizarDisco("d:") == "D" && InstaladorApps.NormalizarDisco("9") == "C",
+            "Normalizacao da letra do disco deve cair em C para valores invalidos");
+        Conferir(InstaladorApps.PastaDestinoNoDisco(Catalogo.Achar("steam"), "C") == null,
+            "Disco padrao C: nao deve forcar pasta personalizada");
+        Conferir(InstaladorApps.PastaDestinoNoDisco(Catalogo.Achar("steam"), "d") == @"D:\Program Files\Steam",
+            "Disco secundario deve apontar para Program Files no disco escolhido");
+        Conferir(InstaladorApps.ArgumentosInstaladorComDisco(".msi", "ALLUSERS=1", @"D:\Program Files\FigCraft").Contains("INSTALLDIR=\"D:\\Program Files\\FigCraft\""),
+            "MSI deve receber INSTALLDIR no disco escolhido");
+        Conferir(InstaladorApps.ArgumentosInstaladorComDisco(".exe", "/VERYSILENT /NORESTART", @"D:\Program Files\TraceDraw").Contains("/DIR=\"D:\\Program Files\\TraceDraw\""),
+            "Inno Setup deve receber /DIR no disco escolhido");
+        Conferir(InstaladorApps.ArgumentosInstaladorComDisco(".exe", "/S", @"D:\Program Files\Mozilla Firefox") == @"/S /D=D:\Program Files\Mozilla Firefox",
+            "NSIS deve receber /D= sem aspas ao final dos argumentos");
+
+        var est = new Estado();
+        Conferir(est.ObterDisco("steam") == "C", "Disco padrao no estado deve ser C");
+        est.DefinirDisco("steam", "d");
+        Conferir(est.ObterDisco("steam") == "D" && est.DiscosApps.Count == 1, "Definir disco diferente de C deve persistir no estado");
+        est.DefinirDisco("steam", "C");
+        Conferir(est.ObterDisco("steam") == "C" && est.DiscosApps.Count == 0, "Voltar para C deve limpar entrada redundante");
+    }
+
+    static void TestarJanelaEPersistencia()
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "slt-janela-test-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var salvo = new JanelaEstado { X = 140, Y = 90, Largura = 1040, Altura = 720, Maximizado = true };
+            Conferir(JanelaConfig.SalvarEm(temp, salvo), "Deve salvar estado da janela em disco");
+            JanelaEstado lido = JanelaConfig.CarregarDe(temp);
+            Conferir(lido != null && lido.X == 140 && lido.Y == 90 && lido.Largura == 1040 && lido.Altura == 720 && lido.Maximizado,
+                "Deve restaurar posicao, tamanho e estado maximizado salvos");
+        }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+
+        var minimo = new Size(760, 520);
+        Rectangle[] telaPequena = new Rectangle[] { new Rectangle(0, 0, 1024, 600) };
+        Rectangle inicialPeq = JanelaConfig.AjustarParaTelas(null, minimo, telaPequena, new Point(100, 100));
+        Conferir(inicialPeq.Width <= 1024 && inicialPeq.Height <= 600 && inicialPeq.X >= 0 && inicialPeq.Y >= 0,
+            "Janela inicial deve se ajustar automaticamente a telas pequenas");
+
+        var foraDaTela = new JanelaEstado { X = 3200, Y = 1800, Largura = 960, Altura = 680, Maximizado = false };
+        Rectangle recuperado = JanelaConfig.AjustarParaTelas(foraDaTela, minimo, new Rectangle[] { new Rectangle(0, 0, 1920, 1040) }, new Point(50, 50));
+        Conferir(recuperado.X >= 0 && recuperado.Right <= 1920 && recuperado.Y >= 0 && recuperado.Bottom <= 1040,
+            "Janela salva em monitor desconectado deve voltar para a area visivel");
+
+        var cantoEsq = new JanelaEstado { X = 0, Y = 0, Largura = 820, Altura = 860, Maximizado = false };
+        Rectangle mantido = JanelaConfig.AjustarParaTelas(cantoEsq, minimo, new Rectangle[] { new Rectangle(0, 0, 1920, 1040) }, new Point(50, 50));
+        Conferir(mantido == new Rectangle(0, 0, 820, 860),
+            "Janela restaurada em parte especifica da tela deve abrir exatamente onde foi fechada");
+
+        var tam = new Size(1000, 700);
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(2, 2), false) == DirecaoRedimensionar.TopoEsquerda, "Canto superior esquerdo");
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(998, 2), false) == DirecaoRedimensionar.TopoDireita, "Canto superior direito");
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(2, 698), false) == DirecaoRedimensionar.BaseEsquerda, "Canto inferior esquerdo");
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(998, 698), false) == DirecaoRedimensionar.BaseDireita, "Canto inferior direito");
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(980, 18), false) == DirecaoRedimensionar.Nenhuma, "Area do botao fechar nao deve virar resize");
+        Conferir(RedimensionamentoJanela.DetectarBorda(tam, new Point(998, 698), true) == DirecaoRedimensionar.Nenhuma, "Maximizado nao deve detectar borda de resize");
+
+        Rectangle encolhido = RedimensionamentoJanela.CalcularNovosLimites(
+            new Rectangle(100, 100, 900, 600), new Point(500, 500), DirecaoRedimensionar.TopoEsquerda, minimo);
+        Conferir(encolhido.Width == minimo.Width && encolhido.Height == minimo.Height && encolhido.Right == 1000 && encolhido.Bottom == 700,
+            "Redimensionar pelo canto superior esquerdo deve respeitar o tamanho minimo sem mover o canto oposto");
+
+        using (var form = new MainForm(false, true))
+        {
+            form.ShowInTaskbar = false;
+            form.Opacity = 0;
+            form.Bounds = new Rectangle(80, 60, 960, 640);
+            form.Show();
+            Application.DoEvents();
+            Conferir(form.FormBorderStyle == FormBorderStyle.None && form.Cabecalho != null && !form.Cabecalho.Maximizado,
+                "Janela principal deve usar cabecalho padronizado proprio");
+            Rectangle antes = form.Bounds;
+            form.AlternarMaximizar();
+            Application.DoEvents();
+            Conferir(form.WindowState == FormWindowState.Maximized && form.Cabecalho.Maximizado,
+                "Maximizar deve expandir a janela e atualizar o botao do cabecalho");
+            Rectangle work = Screen.FromControl(form).WorkingArea;
+            Conferir(form.ClientSize.Height <= work.Height && form.ClientSize.Width <= work.Width,
+                "Janela maximizada nao deve invadir a barra de tarefas");
+            form.AlternarMaximizar();
+            Application.DoEvents();
+            Conferir(form.WindowState == FormWindowState.Normal && !form.Cabecalho.Maximizado && form.Bounds == antes,
+                "Restaurar deve devolver exatamente a posicao e o tamanho anteriores sem drift");
+            form.Close();
+        }
+    }
+
+    static void GerarCapturasDocumentacao()
+    {
+        string docs = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "docs"));
+        if (!Directory.Exists(docs)) return;
+        using (var form = new MainForm(false, true))
+        {
+            form.ShowInTaskbar = false;
+            form.Opacity = 0;
+            form.Bounds = new Rectangle(-20000, -20000, 1040, 720);
+            form.Show();
+            Application.DoEvents();
+            var tela = Campo<TelaSelecao>(form, "telaSelecao");
+            var itens = Campo<List<ItemPrograma>>(tela, "itens");
+            var steam = itens.First(i => i.App.Chave == "steam");
+            steam.Marcado = true;
+            steam.Disco = "D";
+            Application.DoEvents();
+            using (var bmp = new Bitmap(form.Width, form.Height))
+            {
+                form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                bmp.Save(Path.Combine(docs, "tela-1-escolha.png"));
+            }
+            var rolagem = Campo<PainelRolagem>(tela, "rolagem");
+            int ySteam = Math.Max(0, steam.Top - 80);
+            rolagem.AutoScrollPosition = new Point(0, ySteam);
+            Application.DoEvents();
+            using (var bmp = new Bitmap(form.Width, form.Height))
+            {
+                form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                bmp.Save(Path.Combine(docs, "tela-2-catalogo.png"));
+            }
+            form.Close();
+        }
+    }
+
     static void TestarCatalogoETela()
     {
         Conferir(Catalogo.Apps.Select(a => a.Chave).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalogo.Apps.Length,
@@ -198,18 +357,35 @@ class RegressionTests
             Application.DoEvents();
             var estado = new Estado { Configurado = true, FazerInstalacao = true, FazerWindowsUpdate = true,
                 Escolhidos = new List<string> { "chrome", "vlc" } };
+            estado.DefinirDisco("vlc", "D");
             tela.Carregar(estado);
             var pesquisa = Campo<TextBox>(tela, "buscaApps");
             var categoria = Campo<ComboBox>(tela, "filtroCategoria");
             var painel = Campo<Panel>(tela, "painelApps");
             var itens = Campo<List<ItemPrograma>>(tela, "itens");
+            var dicas = Campo<ToolTip>(tela, "dicas");
+            var itemVlc = itens.Single(i => i.App.Chave == "vlc");
+            Conferir(itemVlc.Disco == "D" && itens.Single(i => i.App.Chave == "chrome").Disco == "C",
+                "Carregar estado deve restaurar disco personalizado e manter C: nos demais");
+            string dicaVlc = dicas.GetToolTip(itemVlc);
+            Conferir(dicaVlc.Contains(itemVlc.App.Descricao) && dicaVlc.Contains("Disco D:"),
+                "Tooltip do app deve exibir sua breve descricao e o disco selecionado");
+            bool abriuOpcoes = false;
+            itemVlc.AoAbrirOpcoes += delegate { abriuOpcoes = true; };
+            bool marcadoAntes = itemVlc.Marcado;
+            Conferir(itemVlc.EstaNasOpcoes(new Point(itemVlc.AreaPontinhos.X + 4, itemVlc.AreaPontinhos.Y + 4)),
+                "Area de tres pontinhos deve ser reconhecida para abrir opcoes de disco");
+            itemVlc.AbrirMenuOpcoes();
+            Conferir(abriuOpcoes && itemVlc.Marcado == marcadoAntes,
+                "Abrir opcoes de disco nao deve inverter a marcacao do aplicativo");
             pesquisa.Text = "zotero";
             Conferir(itens.Count(i => i.Visible) == 1, "Busca deve mostrar somente Zotero");
             painel.Controls.OfType<Button>().Single(b => b.Text == "Todos visíveis").PerformClick();
             var selecionados = new Estado();
             tela.Aplicar(selecionados);
             Conferir(selecionados.Escolhidos.Count == 3 && selecionados.Escolhidos.Contains("chrome") &&
-                selecionados.Escolhidos.Contains("zotero"), "Marcar filtrados deve preservar escolhas ocultas");
+                selecionados.Escolhidos.Contains("zotero") && selecionados.ObterDisco("vlc") == "D",
+                "Marcar filtrados deve preservar escolhas ocultas e discos escolhidos");
             painel.Controls.OfType<Button>().Single(b => b.Text == "Limpar visíveis").PerformClick();
             tela.Aplicar(selecionados);
             Conferir(selecionados.Escolhidos.Count == 2 && !selecionados.Escolhidos.Contains("zotero"),
@@ -230,18 +406,39 @@ class RegressionTests
             categoria.SelectedIndex = 0;
             Application.DoEvents();
             Conferir(itens.Count(i => i.Visible) == Catalogo.Apps.Length, "Limpar filtro deve restaurar catalogo completo");
+            tela.Size = new Size(1500, 820);
+            Application.DoEvents();
+            Conferir(tela.ColunasAtuais == 3, "Em tela larga/maximizada, catalogo deve se expandir para 3 colunas");
+            tela.Size = new Size(760, 500);
+            Application.DoEvents();
+            Conferir(tela.ColunasAtuais == 2 && Campo<Button>(tela, "btnIniciar").Right <= 760,
+                "Em tela reduzida, botoes devem permanecer dentro da area visivel");
+            tela.Size = new Size(920, 602);
+            Application.DoEvents();
             using (var bitmap = new Bitmap(920, 602))
             {
                 tela.DrawToBitmap(bitmap, new Rectangle(0, 0, 920, 602));
                 bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "teste-catalogo.png"));
             }
         }
-        var comFalha = new Estado { FazerWindowsUpdate = true };
+        using (var prog = new TelaProgresso())
+        using (var fim = new TelaFinal(null))
+        {
+            prog.Size = new Size(1400, 820);
+            Conferir(Campo<TextBox>(prog, "caixaLog").Width > 1200 && Campo<TextBox>(prog, "caixaLog").Height > 450,
+                "TelaProgresso deve expandir o log proporcionalmente ao tamanho da janela");
+            fim.Size = new Size(1400, 820);
+            Conferir(Campo<TextBox>(fim, "caixaRelatorio").Width > 1200 && Campo<TextBox>(fim, "caixaRelatorio").Height > 350,
+                "TelaFinal deve expandir o relatorio proporcionalmente ao tamanho da janela");
+        }
+        var comFalha = new Estado { FazerWindowsUpdate = true, FazerInstalacao = true, Escolhidos = new List<string> { "steam" } };
         comFalha.AvisosWindowsUpdate.Add("Busca falhou");
+        comFalha.Apps.Add(new AppInstalado { Nome = "Steam", Id = "steam", Versao = "2.10", Disco = "D", Status = "instalado" });
         var relatorio = (string)typeof(TelaFinal).GetMethod("MontarRelatorio", BindingFlags.NonPublic | BindingFlags.Static)
             .Invoke(null, new object[] { comFalha });
         Conferir(relatorio.Contains("Busca falhou") && !relatorio.Contains("nenhuma atualização pendente foi encontrada"),
             "Erro de busca nao deve virar relatorio de Windows atualizado");
+        Conferir(relatorio.Contains("[disco D:]"), "Relatorio deve informar quando o programa foi instalado em outro disco");
     }
     static void TestarResultadosWindowsUpdate()
     {
@@ -323,7 +520,10 @@ class RegressionTests
             TestarEspera();
             TestarProgressoInstalacao();
             TestarResultadosWindowsUpdate();
+            TestarIconesEDiscos();
+            TestarJanelaEPersistencia();
             TestarCatalogoETela();
+            if (args.Contains("--capturas")) GerarCapturasDocumentacao();
             if (args.Contains("--wu-smoke")) SmokeCom();
             Console.WriteLine("OK: " + verificacoes + " verificacoes; " + Catalogo.Apps.Length + " apps / " + Catalogo.Categorias.Length + " categorias.");
             return 0;

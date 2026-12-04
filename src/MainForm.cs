@@ -7,10 +7,9 @@ using System.Windows.Forms;
 
 namespace AutoInstall
 {
-    // Janela do programa. O rodape (credito + site) fica fixo do inicio ao fim;
-    // a area central troca entre escolha, progresso, reinicio e tela final. A
-    // abertura com o Guaxinim recortado acontece antes, em SplashGuaxinim.
-    public class MainForm : Form
+    // Janela do programa. Cabecalho padronizado + rodape fixo do inicio ao fim;
+    // suporta maximizar/restaurar, ajuste pelos cantos e persistencia de posicao.
+    public class MainForm : Form, IMessageFilter
     {
         // Ordem fixa das etapas. Quais delas entram na fila depende do que foi
         // marcado na primeira tela — ver Habilitada().
@@ -26,11 +25,21 @@ namespace AutoInstall
         // guarda onde o winget esta e o que ja foi preparado.
         InstaladorApps instalador;
         bool jaInterrompeu;
+        BarraTitulo barraTitulo;
+        Panel rodape;
         Panel conteudo;
         TelaSelecao telaSelecao;
         TelaProgresso telaProg;
         TelaReiniciar telaReiniciar;
         TelaFinal telaFinal;
+
+        Rectangle ultimosLimitesNormais;
+        bool estavaMaximizado;
+        bool filtroRegistrado;
+        bool iniciandoJanela;
+        DirecaoRedimensionar redimensionando;
+        Point inicioMouseResize;
+        Rectangle inicioBoundsResize;
 
         public MainForm(bool retomada, bool preview)
         {
@@ -38,50 +47,80 @@ namespace AutoInstall
             this.preview = preview;
 
             Text = "AutoInstall · Smells Like Tech";
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            ClientSize = new Size(920, 660);
-            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.None;
+            MinimizeBox = true;
+            MaximizeBox = true;
+            MinimumSize = new Size(760, 520);
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
             BackColor = Tema.Fundo;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
 
-            // Rodape permanente: credito + site clicavel
-            var rodape = new Panel();
+            Image guaxinim = Recursos.CarregarGuaxinim();
+
+            barraTitulo = new BarraTitulo(guaxinim);
+            barraTitulo.Dock = DockStyle.Top;
+            barraTitulo.AoMinimizar += delegate { WindowState = FormWindowState.Minimized; };
+            barraTitulo.AoAlternarMaximizar += delegate { AlternarMaximizar(); };
+            barraTitulo.AoFechar += delegate { Close(); };
+            barraTitulo.AoIniciarArrasto += delegate { IniciarArrasto(); };
+            barraTitulo.AoArrastarDoMaximizado += RestaurarParaArrasto;
+
+            // Rodape permanente: credito + site clicavel + indicacao de canto ajustavel
+            rodape = new Panel();
             rodape.Dock = DockStyle.Bottom;
-            rodape.Height = 58;
+            rodape.Height = 56;
             rodape.BackColor = Tema.FundoEscuro;
             rodape.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (var pen = new Pen(Color.FromArgb(70, 52, 26)))
                     e.Graphics.DrawLine(pen, 0, 0, rodape.Width, 0);
+                if (WindowState == FormWindowState.Normal)
+                {
+                    using (var grip = new Pen(Tema.Borda, 1.2f))
+                    {
+                        int r = rodape.Width - 4;
+                        int b = rodape.Height - 4;
+                        e.Graphics.DrawLine(grip, r - 10, b, r, b - 10);
+                        e.Graphics.DrawLine(grip, r - 6, b, r, b - 6);
+                        e.Graphics.DrawLine(grip, r - 2, b, r, b - 2);
+                    }
+                }
             };
 
             var lblCredito = new Label();
             lblCredito.Text = "Criado por Maicon Nunes, da Smells Like Tech Informática";
-            lblCredito.Font = new Font("Segoe UI", 9.75f);
+            lblCredito.Font = new Font("Segoe UI", 9.5f);
             lblCredito.ForeColor = Tema.Texto;
             lblCredito.TextAlign = ContentAlignment.MiddleCenter;
-            lblCredito.SetBounds(0, 7, 920, 22);
             rodape.Controls.Add(lblCredito);
 
             var linkSite = new LinkLabel();
             linkSite.Text = Tema.SITE_TEXTO;
-            linkSite.Font = new Font("Segoe UI", 9.75f);
+            linkSite.Font = new Font("Segoe UI", 9.5f);
             linkSite.LinkColor = Tema.Laranja;
             linkSite.ActiveLinkColor = Tema.LaranjaClaro;
             linkSite.VisitedLinkColor = Tema.Laranja;
             linkSite.TextAlign = ContentAlignment.MiddleCenter;
-            linkSite.SetBounds(0, 29, 920, 22);
             linkSite.LinkClicked += delegate { Tema.AbrirSite(); };
             rodape.Controls.Add(linkSite);
+
+            Action ajustarRodape = delegate
+            {
+                int largura = rodape.ClientSize.Width;
+                lblCredito.SetBounds(0, 6, largura, 22);
+                linkSite.SetBounds(0, 28, largura, 22);
+            };
+            rodape.Resize += delegate { ajustarRodape(); };
 
             conteudo = new Panel();
             conteudo.Dock = DockStyle.Fill;
             conteudo.BackColor = Tema.Fundo;
 
-            Controls.Add(rodape);
             Controls.Add(conteudo);
+            Controls.Add(barraTitulo);
+            Controls.Add(rodape);
             conteudo.BringToFront();
 
             controle = new ControleExecucao();
@@ -92,11 +131,260 @@ namespace AutoInstall
             telaProg.Ligar(controle);
             telaReiniciar = new TelaReiniciar();
             telaReiniciar.AoReiniciar += delegate { ReiniciarAgora(); };
-            telaFinal = new TelaFinal(Recursos.CarregarGuaxinim());
+            telaFinal = new TelaFinal(guaxinim);
             telaFinal.AoFechar += delegate { Close(); };
             telaFinal.AoRefazer += delegate { Refazer(); };
 
+            iniciandoJanela = true;
+            AplicarEstadoJanelaInicial();
+            iniciandoJanela = false;
+            ajustarRodape();
+
             Shown += delegate { Fluxo(); };
+        }
+
+        public BarraTitulo Cabecalho { get { return barraTitulo; } }
+
+        public Rectangle LimitesRestaurados { get { return ultimosLimitesNormais; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.Style |= Win32Janela.WS_MINIMIZEBOX | Win32Janela.WS_MAXIMIZEBOX | Win32Janela.WS_SYSMENU;
+                return cp;
+            }
+        }
+
+        void AplicarEstadoJanelaInicial()
+        {
+            JanelaEstado salvo = preview ? null : JanelaConfig.Carregar();
+            Rectangle limites = JanelaConfig.AjustarParaTelas(salvo, MinimumSize);
+            Bounds = limites;
+            ultimosLimitesNormais = limites;
+            if (salvo != null && salvo.Maximizado)
+            {
+                estavaMaximizado = true;
+                WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                estavaMaximizado = false;
+                WindowState = FormWindowState.Normal;
+            }
+            AtualizarMolduraEstado();
+        }
+
+        void AtualizarMolduraEstado()
+        {
+            bool max = WindowState == FormWindowState.Maximized;
+            Padding = max ? Padding.Empty : new Padding(1);
+            if (barraTitulo != null) barraTitulo.Maximizado = max;
+            if (rodape != null) rodape.Invalidate();
+            Invalidate();
+        }
+
+        public void AlternarMaximizar()
+        {
+            if (WindowState == FormWindowState.Maximized)
+            {
+                WindowState = FormWindowState.Normal;
+                if (ultimosLimitesNormais.Width >= MinimumSize.Width &&
+                    ultimosLimitesNormais.Height >= MinimumSize.Height)
+                    Bounds = ultimosLimitesNormais;
+            }
+            else
+            {
+                if (WindowState == FormWindowState.Normal)
+                    ultimosLimitesNormais = Bounds;
+                WindowState = FormWindowState.Maximized;
+            }
+            AtualizarMolduraEstado();
+        }
+
+        void IniciarArrasto()
+        {
+            if (WindowState != FormWindowState.Normal) return;
+            Win32Janela.ReleaseCapture();
+            Win32Janela.SendMessage(Handle, Win32Janela.WM_NCLBUTTONDOWN,
+                (IntPtr)Win32Janela.HTCAPTION, IntPtr.Zero);
+            // Encaixe ao soltar no topo da tela
+            Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+            if (WindowState == FormWindowState.Normal && Cursor.Position.Y <= work.Top + 2)
+                AlternarMaximizar();
+        }
+
+        void RestaurarParaArrasto(double proporcaoX, int offsetY)
+        {
+            if (WindowState != FormWindowState.Maximized) return;
+            Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int w = ultimosLimitesNormais.Width >= MinimumSize.Width ? ultimosLimitesNormais.Width : Math.Min(1000, work.Width);
+            int h = ultimosLimitesNormais.Height >= MinimumSize.Height ? ultimosLimitesNormais.Height : Math.Min(700, work.Height);
+            int novoX = Cursor.Position.X - (int)Math.Round(w * proporcaoX);
+            int novoY = Math.Max(work.Top, Cursor.Position.Y - offsetY);
+
+            WindowState = FormWindowState.Normal;
+            SetBounds(novoX, novoY, w, h);
+            ultimosLimitesNormais = Bounds;
+            AtualizarMolduraEstado();
+
+            Win32Janela.ReleaseCapture();
+            Win32Janela.SendMessage(Handle, Win32Janela.WM_NCLBUTTONDOWN,
+                (IntPtr)Win32Janela.HTCAPTION, IntPtr.Zero);
+        }
+
+        void SalvarEstadoJanela()
+        {
+            if (preview) return;
+            if (WindowState == FormWindowState.Normal && Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+                ultimosLimitesNormais = Bounds;
+            else if (WindowState == FormWindowState.Maximized &&
+                     RestoreBounds.Width >= MinimumSize.Width && RestoreBounds.Height >= MinimumSize.Height)
+                ultimosLimitesNormais = RestoreBounds;
+
+            var st = new JanelaEstado();
+            st.X = ultimosLimitesNormais.X;
+            st.Y = ultimosLimitesNormais.Y;
+            st.Largura = ultimosLimitesNormais.Width;
+            st.Altura = ultimosLimitesNormais.Height;
+            st.Maximizado = estavaMaximizado;
+            JanelaConfig.Salvar(st);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (!filtroRegistrado)
+            {
+                Application.AddMessageFilter(this);
+                filtroRegistrado = true;
+            }
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (filtroRegistrado)
+            {
+                Application.RemoveMessageFilter(this);
+                filtroRegistrado = false;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnLocationChanged(EventArgs e)
+        {
+            base.OnLocationChanged(e);
+            if (!iniciandoJanela && WindowState == FormWindowState.Normal &&
+                Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+                ultimosLimitesNormais = Bounds;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (iniciandoJanela) return;
+            if (WindowState == FormWindowState.Normal)
+            {
+                estavaMaximizado = false;
+                if (Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+                    ultimosLimitesNormais = Bounds;
+            }
+            else if (WindowState == FormWindowState.Maximized)
+            {
+                estavaMaximizado = true;
+            }
+            AtualizarMolduraEstado();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            SalvarEstadoJanela();
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (WindowState == FormWindowState.Normal && Width > 1 && Height > 1)
+            {
+                using (var caneta = new Pen(Color.FromArgb(62, 50, 34)))
+                    e.Graphics.DrawRectangle(caneta, 0, 0, Width - 1, Height - 1);
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Win32Janela.WM_GETMINMAXINFO)
+            {
+                base.WndProc(ref m);
+                Win32Janela.AplicarMinMaxInfo(Handle, m.LParam, MinimumSize);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (!IsHandleCreated || !Visible) return false;
+
+            if (redimensionando != DirecaoRedimensionar.Nenhuma)
+            {
+                if (m.Msg == Win32Janela.WM_MOUSEMOVE)
+                {
+                    Point atual = Cursor.Position;
+                    var delta = new Point(atual.X - inicioMouseResize.X, atual.Y - inicioMouseResize.Y);
+                    Rectangle novo = RedimensionamentoJanela.CalcularNovosLimites(
+                        inicioBoundsResize, delta, redimensionando, MinimumSize);
+                    if (novo != Bounds)
+                    {
+                        Bounds = novo;
+                        ultimosLimitesNormais = novo;
+                    }
+                    Cursor.Current = RedimensionamentoJanela.CursorPara(redimensionando);
+                    return true;
+                }
+                if (m.Msg == Win32Janela.WM_LBUTTONUP)
+                {
+                    redimensionando = DirecaoRedimensionar.Nenhuma;
+                    Capture = false;
+                    Cursor.Current = Cursors.Default;
+                    return true;
+                }
+                return false;
+            }
+
+            if (WindowState != FormWindowState.Normal) return false;
+            if (m.Msg != Win32Janela.WM_MOUSEMOVE && m.Msg != Win32Janela.WM_LBUTTONDOWN) return false;
+            if (m.HWnd != Handle && !Win32Janela.IsChild(Handle, m.HWnd)) return false;
+
+            Point ptCliente = PointToClient(Cursor.Position);
+            DirecaoRedimensionar dir = RedimensionamentoJanela.DetectarBorda(ClientSize, ptCliente, false);
+            if (dir == DirecaoRedimensionar.Nenhuma) return false;
+
+            if (m.Msg == Win32Janela.WM_MOUSEMOVE)
+            {
+                Cursor.Current = RedimensionamentoJanela.CursorPara(dir);
+                return false;
+            }
+
+            if (m.Msg == Win32Janela.WM_LBUTTONDOWN)
+            {
+                redimensionando = dir;
+                inicioMouseResize = Cursor.Position;
+                inicioBoundsResize = Bounds;
+                Capture = true;
+                Cursor.Current = RedimensionamentoJanela.CursorPara(dir);
+                return true;
+            }
+
+            return false;
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) redimensionando = DirecaoRedimensionar.Nenhuma;
         }
 
         void Mostrar(Control tela)
@@ -202,6 +490,7 @@ namespace AutoInstall
             estado.FazerInstalacao = anterior.FazerInstalacao;
             estado.FazerAtualizacaoGeral = anterior.FazerAtualizacaoGeral;
             estado.Escolhidos = new List<string>(anterior.Escolhidos);
+            estado.DiscosApps = new Dictionary<string, string>(anterior.DiscosApps, StringComparer.OrdinalIgnoreCase);
             estado.ModoOusado = anterior.ModoOusado;
             estado.Configurado = anterior.Configurado;
 
@@ -518,13 +807,15 @@ namespace AutoInstall
                 AppCatalogo alvo = lista[i];
                 if (feitos.Contains(alvo.Chave)) continue;
 
+                string discoAlvo = estado.ObterDisco(alvo.Chave);
                 int indice = i;
-                telaProg.Etapa(string.Format("Instalando {0} de {1}: {2}", i + 1, lista.Count, alvo.Nome));
+                telaProg.Etapa(string.Format("Instalando {0} de {1}: {2}{3}",
+                    i + 1, lista.Count, alvo.Nome, discoAlvo == "C" ? "" : " (disco " + discoAlvo + ":)"));
                 telaProg.Progresso((int)(i * 100.0 / lista.Count), alvo.Nome + " — " + alvo.Vias);
 
                 AppInstalado app = await Task.Run(delegate
                 {
-                    return instalador.Instalar(alvo, log, delegate(int pctApp, string detalhe)
+                    return instalador.Instalar(alvo, discoAlvo, log, delegate(int pctApp, string detalhe)
                     {
                         int geral = (int)((indice + pctApp / 100.0) * 100.0 / lista.Count);
                         telaProg.Progresso(geral, detalhe == null
@@ -640,6 +931,7 @@ namespace AutoInstall
 
         void ReiniciarAgora()
         {
+            SalvarEstadoJanela();
             Estado.LogArquivo("Reiniciando o computador...");
             Executor.Rodar("shutdown.exe", "/r /t 3");
             Application.Exit();
@@ -715,6 +1007,7 @@ namespace AutoInstall
                 var app = new AppInstalado();
                 app.Nome = a.Nome;
                 app.Id = a.Chave;
+                app.Disco = estado.ObterDisco(a.Chave);
                 app.Versao = versoes[n % versoes.Length];
                 app.Status = n % 7 == 3 ? "já estava instalado" : "instalado";
                 fake.Apps.Add(app);

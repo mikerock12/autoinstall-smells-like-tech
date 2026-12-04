@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Windows.Forms;
 
 namespace AutoInstall
@@ -167,20 +168,101 @@ namespace AutoInstall
         }
     }
 
-    // Um programa do catalogo: caixa, nome, por onde ele e instalado e o
-    // resumo de uma linha que ajuda o tecnico a decidir.
+    // Um programa do catalogo: caixa, icone proprio, nome, via, resumo de uma
+    // linha, selo do disco de destino (padrao C:) e botao de tres pontinhos.
     public class ItemPrograma : ItemMarcavel
     {
-        public static readonly Font FonteNome = new Font("Segoe UI Semibold", 9.75f);
-        public static readonly Font FonteVia = new Font("Segoe UI", 8f);
+        public static readonly Font FonteNome = new Font("Segoe UI Semibold", 9.5f);
+        public static readonly Font FonteVia = new Font("Segoe UI", 7.75f);
         public static readonly Font FonteDesc = new Font("Segoe UI", 8.25f);
+        public static readonly Font FonteDisco = new Font("Segoe UI Semibold", 8f);
 
         public readonly AppCatalogo App;
+        public event Action<ItemPrograma, Point> AoAbrirOpcoes;
+        public event Action<ItemPrograma> AoMudarDisco;
+
+        string disco = "C";
+        bool sobreOpcoes;
 
         public ItemPrograma(AppCatalogo app)
         {
             App = app;
-            Height = 46;
+            Height = 48;
+        }
+
+        public string Disco
+        {
+            get { return disco; }
+            set
+            {
+                string normalizado = InstaladorApps.NormalizarDisco(value);
+                if (disco == normalizado) return;
+                disco = normalizado;
+                Invalidate();
+                var h = AoMudarDisco;
+                if (h != null) h(this);
+            }
+        }
+
+        public void DefinirDiscoSemAvisar(string valor)
+        {
+            disco = InstaladorApps.NormalizarDisco(valor);
+            Invalidate();
+        }
+
+        public Rectangle AreaPontinhos
+        {
+            get { return new Rectangle(Math.Max(0, Width - 30), 12, 26, 24); }
+        }
+
+        public Rectangle AreaDisco
+        {
+            get { return new Rectangle(Math.Max(0, Width - 62), 14, 28, 20); }
+        }
+
+        public bool EstaNasOpcoes(Point pt)
+        {
+            return AreaPontinhos.Contains(pt) || AreaDisco.Contains(pt);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool agora = Enabled && EstaNasOpcoes(e.Location);
+            if (agora != sobreOpcoes)
+            {
+                sobreOpcoes = agora;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (sobreOpcoes)
+            {
+                sobreOpcoes = false;
+                Invalidate();
+            }
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            if (!Enabled) return;
+            Point local = PointToClient(Cursor.Position);
+            if (EstaNasOpcoes(local))
+            {
+                AbrirMenuOpcoes();
+                return;
+            }
+            base.OnClick(e);
+        }
+
+        public void AbrirMenuOpcoes()
+        {
+            if (!Enabled) return;
+            var h = AoAbrirOpcoes;
+            if (h != null) h(this, new Point(AreaPontinhos.Left, AreaPontinhos.Bottom + 2));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -190,19 +272,92 @@ namespace AutoInstall
                 using (var b = new SolidBrush(Tema.CartaoHover))
                     g.FillRectangle(b, ClientRectangle);
 
-            DesenharCaixa(g, 2, 7, 16);
+            DesenharCaixa(g, 6, 16, 16);
+
+            // Icone personalizado do aplicativo (28x28)
+            Bitmap icone = IconesApps.Obter(App.Chave);
+            if (icone != null)
+            {
+                var dest = new Rectangle(28, 10, 28, 28);
+                if (Enabled)
+                {
+                    g.DrawImage(icone, dest);
+                }
+                else
+                {
+                    var cm = new ColorMatrix();
+                    cm.Matrix33 = 0.42f;
+                    using (var atr = new ImageAttributes())
+                    {
+                        atr.SetColorMatrix(cm);
+                        g.DrawImage(icone, dest, 0, 0, icone.Width, icone.Height, GraphicsUnit.Pixel, atr);
+                    }
+                }
+            }
 
             Color corNome = !Enabled ? Tema.Borda : (Marcado ? Tema.Texto : Tema.TextoSuave);
             Color corDesc = !Enabled ? Tema.Borda : Tema.TextoSuave;
             Color corVia = !Enabled ? Tema.Borda : Color.FromArgb(120, 126, 136);
 
-            int larguraVia = TextRenderer.MeasureText(App.Vias, FonteVia).Width + 6;
-            int fimNome = Width - larguraVia - 30;
+            Rectangle rDisco = AreaDisco;
+            Rectangle rPontinhos = AreaPontinhos;
+            int xTexto = 62;
+            int limiteTexto = Math.Max(xTexto + 40, rDisco.Left - 8);
+            int larguraTexto = limiteTexto - xTexto;
 
-            Texto(g, App.Nome, FonteNome, corNome, new Rectangle(28, 3, fimNome, 20));
-            TextoDireita(g, App.Vias, FonteVia, corVia,
-                new Rectangle(Width - larguraVia - 24, 4, larguraVia, 18));
-            Texto(g, App.Descricao, FonteDesc, corDesc, new Rectangle(28, 23, Width - 32, 18));
+            int larguraVia = TextRenderer.MeasureText(App.Vias, FonteVia).Width + 4;
+            bool mostrarVia = larguraTexto >= 190 && larguraTexto - larguraVia >= 95;
+            int larguraNome = mostrarVia ? larguraTexto - larguraVia - 4 : larguraTexto;
+
+            Texto(g, App.Nome, FonteNome, corNome, new Rectangle(xTexto, 5, larguraNome, 20));
+            if (mostrarVia)
+                TextoDireita(g, App.Vias, FonteVia, corVia,
+                    new Rectangle(limiteTexto - larguraVia, 6, larguraVia, 18));
+            Texto(g, App.Descricao, FonteDesc, corDesc, new Rectangle(xTexto, 25, larguraTexto, 18));
+
+            // Selo de disco (C: discreto por padrao; laranja quando outro disco)
+            bool discoCustom = !string.Equals(disco, "C", StringComparison.OrdinalIgnoreCase);
+            Color fundoDisco = !Enabled
+                ? Color.FromArgb(20, 22, 28)
+                : (discoCustom ? Color.FromArgb(54, 34, 14) : Color.FromArgb(26, 29, 37));
+            Color bordaDisco = !Enabled
+                ? Tema.Borda
+                : (discoCustom || sobreOpcoes ? Tema.Laranja : Tema.Borda);
+            Color corTxtDisco = !Enabled
+                ? Tema.Borda
+                : (discoCustom ? Tema.LaranjaClaro : Tema.TextoSuave);
+
+            using (var b = new SolidBrush(fundoDisco))
+                g.FillRectangle(b, rDisco);
+            using (var caneta = new Pen(bordaDisco))
+                g.DrawRectangle(caneta, rDisco.X, rDisco.Y, rDisco.Width - 1, rDisco.Height - 1);
+            TextRenderer.DrawText(g, disco + ":", FonteDisco, rDisco, corTxtDisco,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            // Botao de tres pontinhos (...)
+            Color fundoBtn = !Enabled
+                ? Color.Transparent
+                : (sobreOpcoes ? Color.FromArgb(44, 49, 60) : (SobreOMouse ? Color.FromArgb(34, 38, 48) : Color.FromArgb(26, 29, 37)));
+            Color bordaBtn = !Enabled
+                ? Tema.Borda
+                : (sobreOpcoes ? Tema.Laranja : Tema.Borda);
+            Color corPontos = !Enabled
+                ? Tema.Borda
+                : (sobreOpcoes ? Tema.LaranjaClaro : Tema.TextoSuave);
+
+            using (var b = new SolidBrush(fundoBtn))
+                g.FillRectangle(b, rPontinhos);
+            using (var caneta = new Pen(bordaBtn))
+                g.DrawRectangle(caneta, rPontinhos.X, rPontinhos.Y, rPontinhos.Width - 1, rPontinhos.Height - 1);
+
+            int cy = rPontinhos.Y + rPontinhos.Height / 2 - 1;
+            int cx = rPontinhos.X + rPontinhos.Width / 2;
+            using (var ponto = new SolidBrush(corPontos))
+            {
+                g.FillRectangle(ponto, cx - 7, cy, 3, 3);
+                g.FillRectangle(ponto, cx - 1, cy, 3, 3);
+                g.FillRectangle(ponto, cx + 5, cy, 3, 3);
+            }
         }
     }
 }
