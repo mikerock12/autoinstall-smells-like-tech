@@ -509,6 +509,85 @@ class RegressionTests
             finally { if (job.IsCompleted) job.CleanUp(); }
         }).GetAwaiter().GetResult();
     }
+    static void TestarAtualizacaoWinget()
+    {
+        // Saida real do winget 1.30 em pt-BR: a segunda tabela traz o pacote
+        // que o "upgrade --all" pula (exige segmentacao explicita).
+        string pt = "Nome                 ID                         Versão Disponível Origem\r\n" +
+            "------------------------------------------------------------------------\r\n" +
+            "Kimi Code 1.7.0      MoonshotAI.KimiCodeDesktop 1.7.0  1.7.1      winget\r\n" +
+            "WinRAR 7.23 (64-bit) RARLab.WinRAR              7.23.0 7.30.0     winget\r\n" +
+            "3 atualizações disponíveis.\r\n\r\n" +
+            "Os pacotes a seguir têm uma atualização disponível, mas exigem uma segmentação explícita para atualização:\r\n" +
+            "Nome           ID                   Versão Disponível Origem\r\n" +
+            "------------------------------------------------------------\r\n" +
+            "Android Studio Google.AndroidStudio 2026.2 2026.2.3.6 winget\r\n";
+        var l = AtualizacaoWinget.Interpretar(pt, 0);
+        Conferir(l.Confiavel && l.Pacotes.Count == 3, "Saida pt-BR deve render 3 pacotes confiaveis");
+        Conferir(l.Pacotes[0].Id == "MoonshotAI.KimiCodeDesktop" && l.Pacotes[0].Versao == "1.7.0" &&
+            l.Pacotes[0].Disponivel == "1.7.1" && l.Pacotes[0].Fonte == "winget" && !l.Pacotes[0].Explicito,
+            "Colunas lidas pelo cabecalho");
+        Conferir(l.Pacotes[1].Nome == "WinRAR 7.23 (64-bit)" && l.Pacotes[1].Disponivel == "7.30.0",
+            "Nome com espacos e parenteses");
+        Conferir(l.Pacotes[2].Id == "Google.AndroidStudio" && l.Pacotes[2].Explicito,
+            "Pacote da segunda tabela deve ser marcado como explicito");
+        Conferir(AtualizacaoWinget.Interpretar(pt.Replace("3 atualizações", "4 atualizações"), 0).Confiavel == false,
+            "Total anunciado maior que o lido nao pode ser confiavel");
+        Conferir(!AtualizacaoWinget.Interpretar(pt, unchecked((int)0x8A15004B)).Confiavel,
+            "Falha ao abrir fontes nao pode ser confiavel");
+
+        string en = "\x1b[2K\r   - \r\n" +
+            "Name               Id                   Version   Available Source\r\n" +
+            "--------------------------------------------------------------------\r\n" +
+            "Mozilla Firefox    Mozilla.Firefox      132.0     133.0     winget\r\n" +
+            "Old Tool           Vendor.OldTool       Unknown   2.0       winget\r\n" +
+            "Store App          9NBLGGH4NNS1         1.0       1.1       msstore\r\n" +
+            "Ranged             Vendor.Ranged        < 3.0     3.1       winget\r\n" +
+            "4 upgrades available.\r\n" +
+            "2 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins.\r\n";
+        var e = AtualizacaoWinget.Interpretar(en, 0);
+        Conferir(e.Confiavel && e.Pacotes.Count == 4 && e.Fixados == 2, "Saida em ingles com pins");
+        Conferir(e.Pacotes[1].Desconhecida && !e.Pacotes[0].Desconhecida, "Versao Unknown deve ser marcada");
+        Conferir(e.Pacotes[3].Versao == "< 3.0" && !e.Pacotes[3].Desconhecida, "Versao com faixa lida pela coluna");
+        var ordem = AtualizacaoWinget.Ordenar(e.Pacotes);
+        Conferir(ordem[3].Id == "9NBLGGH4NNS1" && ordem[0].Id == "Mozilla.Firefox", "App Installer vai por ultimo");
+
+        string truncado = "Name               Id                   Version   Available Source\r\n" +
+            "--------------------------------------------------------------------\r\n" +
+            "Programa longo     Fabricante.Program…  1.0       2.0       winget\r\n" +
+            "1 upgrades available.\r\n";
+        Conferir(!AtualizacaoWinget.Interpretar(truncado, 0).Confiavel, "Id truncado nao pode ser confiavel");
+
+        // Caracteres largos ocupam duas colunas no console: as demais colunas
+        // deslocam-se para a esquerda na string e sao lidas pelo fim da linha.
+        string largo = "Name         Id                Version Available Source\r\n" +
+            "--------------------------------------------------------\r\n" +
+            "微信 WeChat  Tencent.WeChat   3.9.1   3.9.12    winget\r\n" +
+            "1 upgrades available.\r\n";
+        var w = AtualizacaoWinget.Interpretar(largo, 0);
+        Conferir(w.Confiavel && w.Pacotes.Count == 1 && w.Pacotes[0].Id == "Tencent.WeChat" &&
+            w.Pacotes[0].Versao == "3.9.1" && w.Pacotes[0].Disponivel == "3.9.12" && w.Pacotes[0].Nome == "微信 WeChat",
+            "Nome com caracteres largos deve ser lido pelo fim da linha");
+
+        string outroIdioma = "Nombre   Id          Versión Disponible Origen\r\n" +
+            "-----------------------------------------------\r\n" +
+            "Foo      Foo.Bar     1.0     2.0        winget\r\n";
+        Conferir(!AtualizacaoWinget.Interpretar(outroIdioma, 0).Confiavel, "Cabecalho desconhecido cai no modo em lote");
+
+        var vazio = AtualizacaoWinget.Interpretar("No installed package found matching input criteria.\r\n",
+            AtualizacaoWinget.COD_NENHUM_PACOTE);
+        Conferir(vazio.Confiavel && vazio.Pacotes.Count == 0, "Sem pendencias deve ser confiavel e vazio");
+        Conferir(!AtualizacaoWinget.Interpretar("", -1).Confiavel, "winget que nao rodou nao e confiavel");
+
+        Conferir(AtualizacaoWinget.Situacao(0) == "atualizado", "Situacao de sucesso");
+        Conferir(AtualizacaoWinget.Situacao(unchecked((int)0x8A150114)).Contains("próprio aplicativo"),
+            "0x8A150114 e atualizacao pelo fabricante");
+        Conferir(AtualizacaoWinget.Situacao(unchecked((int)0x8A150109)).Contains("reinicie") &&
+            AtualizacaoWinget.Concluido(unchecked((int)0x8A150109)), "Reinicio conta como concluido");
+        Conferir(AtualizacaoWinget.EhRede(unchecked((int)0x8A150008)) && AtualizacaoWinget.EhEmUso(unchecked((int)0x8A150101)) &&
+            !AtualizacaoWinget.EhRede(unchecked((int)0x8A150101)), "Classificacao de codigos para repeticao");
+        Conferir(AtualizacaoWinget.Situacao(unchecked((int)0x8A150068)).Contains("pin"), "Pin informado no relatorio");
+    }
     [STAThread]
     static int Main(string[] args)
     {
@@ -519,6 +598,7 @@ class RegressionTests
             Application.SetCompatibleTextRenderingDefault(false);
             TestarEspera();
             TestarProgressoInstalacao();
+            TestarAtualizacaoWinget();
             TestarResultadosWindowsUpdate();
             TestarIconesEDiscos();
             TestarJanelaEPersistencia();
