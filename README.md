@@ -114,11 +114,41 @@ escolhas em outras categorias permanecem marcadas. Limpe a busca e selecione
 ficam desmarcados por padrão. Contas, licenças e configurações específicas de
 cada aplicativo continuam sendo necessárias quando aplicável.
 
-### Atualização do software instalado
+### Atualização do software instalado (versão 2.7.0)
 
-- `winget upgrade --all`;
-- atualizações dos aplicativos da Microsoft Store;
-- múltiplas passadas quando necessário.
+- aplicativos da Microsoft Store pela mesma via do botão **Atualizar todos** da Loja;
+- programas de desktop pelo winget, **um pacote por vez**, pelo id exato e pela
+  origem (`winget upgrade --id <id> --exact --source <origem>`).
+
+A lista de pendências vem de `winget list --upgrade-available --include-unknown`
+e é lida pelas colunas do cabeçalho (português ou inglês); nomes com caracteres
+largos são lidos pelo fim da linha. Em relação ao antigo `upgrade --all` em até
+cinco passadas:
+
+- pacotes que **exigem segmentação explícita** (como o Android Studio) são
+  pulados pelo `--all` e prendiam o laço até o limite; agora são atualizados
+  pedidos pelo id;
+- pacotes de **versão desconhecida** eram reinstalados a cada passada, porque o
+  winget nunca consegue provar que atualizaram; agora são tentados uma vez e
+  aparecem no relatório como não verificáveis;
+- cada pacote tem a sua linha no relatório (versão anterior → nova, ou o
+  motivo e o código do winget);
+- falha de rede (15 s) ou programa em uso (30 s) ganha uma nova tentativa;
+  hash de manifesto desatualizado (`0x8A150011`) repete sem essa conferência,
+  como na instalação; `0x8A15004F` repete com `--include-unknown`;
+- o App Installer é atualizado por último, para não trocar o winget no meio;
+- `0x8A150114` é registrado como atualização feita pelo próprio aplicativo,
+  sem reinstalação forçada; códigos de reinício (`0x8A150109`/`0x8A15010A`/
+  `0x8A15010B`, `3010`, `1641`) avisam que o Windows precisa reiniciar;
+- pacotes com **pin** são mantidos: o pin é escolha de quem usa a máquina;
+- uma segunda rodada pega o que surgiu depois da primeira, e a verificação
+  final classifica o que restou: pendente, versão desconhecida ou atualizado
+  pelo fabricante.
+
+Se a tabela não puder ser lida com segurança (idioma inesperado, id truncado,
+total anunciado diferente do lido ou erro do winget), o AutoInstall usa o
+`winget upgrade --all --include-unknown` uma única vez e não declara "tudo em
+dia" a partir de uma lista que não entendeu.
 
 ### Como a máquina fica no fim
 
