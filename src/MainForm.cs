@@ -855,8 +855,8 @@ namespace AutoInstall
 
             if (!await Ponto()) return;
 
-            // 2) Programas comuns via winget, em passadas até zerar
-            telaProg.Etapa("Rodando a atualização geral do winget (repete até não sobrar nada)...");
+            // 2) Programas comuns via winget, pacote a pacote, com conferência final
+            telaProg.Etapa("Atualizando os programas pelo winget, um pacote por vez...");
             telaProg.Progresso(0, "");
 
             InstaladorApps instalador = Instalador();
@@ -1018,8 +1018,11 @@ namespace AutoInstall
             fake.Preparo.Add("Cache de instaladores limpo (718 MB).");
             fake.Preparo.Add("Catálogos de pacotes atualizados.");
             fake.Upgrades.Add("Microsoft Store: 10 de 10 app(s) atualizado(s).");
-            fake.Upgrades.Add("Passada 1 concluída (código 0).");
-            fake.Upgrades.Add("Verificação final: nenhum aplicativo pendente.");
+            fake.Upgrades.Add("Mozilla Firefox (Mozilla.Firefox): atualizado — 132.0 → 133.0");
+            fake.Upgrades.Add("WinRAR 7.23 (64-bit) (RARLab.WinRAR): atualizado — 7.23.0 → 7.30.0");
+            fake.Upgrades.Add("Android Studio (Google.AndroidStudio): o próprio aplicativo cuida da " +
+                "atualização (o winget não atualiza este pacote) [0x8A150114]");
+            fake.Upgrades.Add("Verificação final: 1 atualizado(s) pelo próprio aplicativo.");
 
             estado = fake;
             MostrarFinal();

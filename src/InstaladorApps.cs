@@ -1061,53 +1061,215 @@ namespace AutoInstall
         // Atualizacao geral dos programas de desktop
         // ------------------------------------------------------------------
 
-        // Roda "winget upgrade --all" em passadas repetidas ate nao sobrar
-        // atualizacao nenhuma (max. 5). Os apps UWP da Loja sao cobertos pela
-        // etapa da LojaMicrosoft (AppInstallManager); aqui ficam os programas
-        // de desktop.
+        // Le a lista de pendencias e atualiza pacote a pacote, pelo id exato e
+        // pela origem. Comparado ao antigo "upgrade --all" em ate 5 passadas:
+        //   - pacotes que exigem segmentacao explicita (Android Studio e afins)
+        //     sao pulados pelo --all e prendiam o laco ate o limite; aqui saem
+        //     pedidos pelo id;
+        //   - pacotes de versao desconhecida eram reinstalados a cada passada,
+        //     porque o winget nunca consegue provar que atualizaram; aqui sao
+        //     tentados uma vez e aparecem no relatorio como nao verificaveis;
+        //   - cada pacote tem o seu resultado no relatorio, com o codigo do
+        //     winget, e falhas de rede ou de programa aberto sao repetidas uma
+        //     vez depois de uma espera.
+        // Se a tabela nao puder ser lida com seguranca (idioma inesperado, id
+        // truncado, total que nao bate), cai no "upgrade --all" uma unica vez.
+        // Os apps UWP da Loja sao cobertos pela etapa da LojaMicrosoft.
         public void AtualizarTudo(Estado estado, Action<string> log, Action<int> progresso,
             ControleExecucao controle)
         {
             if (winget == null) return;
 
-            for (int passada = 1; passada <= 5; passada++)
+            var tratados = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var nomes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool usouLote = false;
+            bool informouPins = false;
+            ListaPendentes lista = null;
+
+            // Rodada 1 atualiza o que estava pendente; a 2 pega o que apareceu
+            // depois (dependencias, App Installer); a ultima leitura e a final.
+            for (int rodada = 1; rodada <= 3; rodada++)
             {
                 if (controle != null && !controle.Prosseguir()) return;
-                log(string.Format("Passada {0}: winget upgrade --all...", passada));
-                var parse = new ParseWinget(log, progresso == null
-                    ? null
-                    : (Action<int, string>)delegate(int p, string d) { progresso(p); }, null);
-                var r = Executor.Rodar(winget,
-                    "upgrade --all --include-unknown --silent" + ARGS_COMUNS,
-                    Encoding.UTF8, parse.Linha);
-                estado.Upgrades.Add(string.Format("Passada {0} concluída (código {1}).", passada, r.Codigo));
-                estado.Salvar();
-
-                if (controle != null && !controle.Prosseguir()) return;
-                var pendentes = Executor.Rodar(winget,
-                    "upgrade --include-unknown --accept-source-agreements --disable-interactivity",
-                    Encoding.UTF8, null, controle);
-                if (!TemTabela(pendentes.Saida))
+                log(rodada == 1 ? "Levantando as atualizações pendentes (winget)..."
+                    : "Conferindo se restou alguma atualização...");
+                lista = ListarPendentes(controle);
+                if (lista.Fixados > 0 && !informouPins)
                 {
-                    log("Nenhuma atualização de aplicativo pendente — tudo em dia.");
-                    estado.Upgrades.Add("Verificação final: nenhum aplicativo pendente.");
+                    informouPins = true;
+                    string msg = string.Format("{0} pacote(s) com pin (fixados) foram mantidos " +
+                        "como estão — o pin é uma escolha de quem usa a máquina.", lista.Fixados);
+                    log(msg);
+                    estado.Upgrades.Add(msg);
+                }
+                if (rodada == 3) break;
+
+                if (!lista.Confiavel)
+                {
+                    if (usouLote) continue;
+                    usouLote = true;
+                    log(string.Format("Não consegui ler a lista com segurança ({0}); usando o " +
+                        "modo em lote do winget uma vez.", AtualizacaoWinget.Hex(lista.Codigo)));
+                    AtualizarEmLote(estado, log, progresso);
+                    continue;
+                }
+
+                var fila = new List<PacotePendente>();
+                foreach (var p in AtualizacaoWinget.Ordenar(lista.Pacotes))
+                {
+                    if (tratados.ContainsKey(p.Chave)) continue;
+                    // O lote ja tentou os de versao desconhecida.
+                    if (usouLote && p.Desconhecida && !p.Explicito) continue;
+                    fila.Add(p);
+                }
+                if (fila.Count == 0) break;
+                log(string.Format("{0} pacote(s) para atualizar.", fila.Count));
+
+                for (int i = 0; i < fila.Count; i++)
+                {
+                    if (controle != null && !controle.Prosseguir()) return;
+                    var p = fila[i];
+                    int indice = i;
+                    int total = fila.Count;
+                    int cod = AtualizarUm(p, log, delegate(int pct)
+                    {
+                        if (progresso != null) progresso((indice * 100 + pct) / total);
+                    }, controle);
+                    tratados[p.Chave] = cod;
+                    nomes[p.Chave] = p.Nome;
+                    string linha = string.Format("{0} ({1}): {2}{3}", p.Nome, p.Id,
+                        AtualizacaoWinget.Situacao(cod),
+                        cod == 0 ? string.Format(" — {0} → {1}", p.Versao, p.Disponivel)
+                                 : " [" + AtualizacaoWinget.Hex(cod) + "]");
+                    log(linha);
+                    estado.Upgrades.Add(linha);
                     estado.Salvar();
-                    return;
+                }
+                if (progresso != null) progresso(100);
+            }
+
+            ResumirFinal(estado, log, lista, tratados);
+        }
+
+        void ResumirFinal(Estado estado, Action<string> log, ListaPendentes final,
+            Dictionary<string, int> tratados)
+        {
+            if (final == null) return;
+            int pendentes = 0, desconhecidas = 0, fabricante = 0;
+            foreach (var p in final.Pacotes)
+            {
+                int cod;
+                bool tentou = tratados.TryGetValue(p.Chave, out cod);
+                if (tentou && cod == AtualizacaoWinget.COD_SEM_SUPORTE_A_UPGRADE) fabricante++;
+                else if (p.Desconhecida) desconhecidas++;
+                else
+                {
+                    pendentes++;
+                    estado.Upgrades.Add(string.Format("Ainda pendente: {0} ({1}) {2} → {3}.",
+                        p.Nome, p.Id, p.Versao, p.Disponivel));
                 }
             }
-            log("Limite de passadas atingido; alguns apps podem atualizar sozinhos depois.");
-            estado.Upgrades.Add("Limite de 5 passadas atingido.");
+
+            string resumo;
+            if (!final.Confiavel)
+                resumo = "Verificação final: não consegui ler a lista do winget com segurança — " +
+                    "confira no log se algo ficou para trás.";
+            else if (pendentes == 0 && desconhecidas == 0 && fabricante == 0)
+                resumo = "Verificação final: nenhum aplicativo pendente.";
+            else
+            {
+                var partes = new List<string>();
+                if (pendentes > 0) partes.Add(pendentes + " ainda pendente(s)");
+                if (fabricante > 0) partes.Add(fabricante + " atualizado(s) pelo próprio aplicativo");
+                if (desconhecidas > 0)
+                    partes.Add(desconhecidas + " com versão desconhecida (o winget não consegue confirmar)");
+                resumo = "Verificação final: " + string.Join("; ", partes.ToArray()) + ".";
+            }
+            log(resumo);
+            estado.Upgrades.Add(resumo);
             estado.Salvar();
         }
 
-        // Uma "tabela" na saida do winget (lista de pendencias) tem uma linha
-        // separadora de cabecalho composta so de tracos.
-        static bool TemTabela(string saida)
+        ListaPendentes ListarPendentes(ControleExecucao controle)
         {
-            if (saida == null) return false;
-            foreach (string l in saida.Replace("\r", "\n").Split('\n'))
-                if (Regex.IsMatch(l.Trim(), "^-{5,}$")) return true;
-            return false;
+            var r = Executor.Rodar(winget,
+                "list --upgrade-available --include-unknown --accept-source-agreements --disable-interactivity",
+                Encoding.UTF8, null, controle);
+            return AtualizacaoWinget.Interpretar(r.Saida, r.Codigo);
+        }
+
+        // Uma tentativa por pacote, mais uma repeticao quando o motivo costuma
+        // passar sozinho (rede, programa aberto, hash de manifesto velho, ou
+        // versao instalada que o winget so aceita com --include-unknown).
+        int AtualizarUm(PacotePendente p, Action<string> log, Action<int> progresso,
+            ControleExecucao controle)
+        {
+            log(string.Format("Atualizando {0} ({1}, origem {2}): {3} → {4}...",
+                p.Nome, p.Id, p.Fonte, p.Versao, p.Disponivel));
+            bool desconhecida = p.Desconhecida;
+            var r = UpgradeId(p, desconhecida, "", log, progresso);
+            if (r.Codigo == 0) return 0;
+
+            if (AtualizacaoWinget.EhRede(r.Codigo))
+            {
+                log("    Falha de rede ou do serviço; nova tentativa em 15 segundos.");
+                if (!Esperar(15, controle)) return r.Codigo;
+                r = UpgradeId(p, desconhecida, "", log, progresso);
+            }
+            else if (AtualizacaoWinget.EhEmUso(r.Codigo))
+            {
+                log("    O programa ou outra instalação está em uso; nova tentativa em 30 segundos. " +
+                    "Se " + p.Nome + " estiver aberto, feche-o agora.");
+                if (!Esperar(30, controle)) return r.Codigo;
+                r = UpgradeId(p, desconhecida, "", log, progresso);
+            }
+            else if (r.Codigo == AtualizacaoWinget.COD_HASH && LiberarHash(log))
+            {
+                log("    Hash do manifesto desatualizado — repetindo sem essa conferência...");
+                r = UpgradeId(p, desconhecida, " --ignore-security-hash", log, progresso);
+            }
+            else if (!desconhecida && r.Codigo == AtualizacaoWinget.COD_VERSAO_NAO_MAIS_NOVA)
+            {
+                r = UpgradeId(p, true, "", log, progresso);
+            }
+            return r.Codigo;
+        }
+
+        ResultadoExec UpgradeId(PacotePendente p, bool incluirDesconhecida, string extras,
+            Action<string> log, Action<int> progresso)
+        {
+            var parse = new ParseWinget(log, progresso == null
+                ? null
+                : (Action<int, string>)delegate(int pct, string d) { progresso(pct); }, null);
+            return Executor.Rodar(winget,
+                "upgrade --id " + p.Id + " --exact --source " + p.Fonte + " --silent" +
+                (incluirDesconhecida ? " --include-unknown" : "") + extras + ARGS_COMUNS,
+                Encoding.UTF8, parse.Linha);
+        }
+
+        // Espera curta que ainda respeita Parar (Pausar so vale entre pacotes).
+        static bool Esperar(int segundos, ControleExecucao controle)
+        {
+            for (int i = 0; i < segundos * 4; i++)
+            {
+                if (controle != null && controle.Parando) return false;
+                Thread.Sleep(250);
+            }
+            return true;
+        }
+
+        void AtualizarEmLote(Estado estado, Action<string> log, Action<int> progresso)
+        {
+            log("winget upgrade --all...");
+            var parse = new ParseWinget(log, progresso == null
+                ? null
+                : (Action<int, string>)delegate(int p, string d) { progresso(p); }, null);
+            var r = Executor.Rodar(winget,
+                "upgrade --all --include-unknown --silent" + ARGS_COMUNS,
+                Encoding.UTF8, parse.Linha);
+            estado.Upgrades.Add(string.Format("Lista ilegível: modo em lote (upgrade --all) " +
+                "executado uma vez [{0}].", AtualizacaoWinget.Hex(r.Codigo)));
+            estado.Salvar();
         }
 
         // Interpreta a saida do winget: extrai percentuais (ou "X MB / Y MB")

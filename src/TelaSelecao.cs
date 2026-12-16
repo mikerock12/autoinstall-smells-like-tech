@@ -155,8 +155,8 @@ namespace AutoInstall
 
             // ---- Etapa 3: atualizar o que ja existe ----
             cartaoUpgrade = new CartaoEtapa("3", "Atualizar tudo o que já está instalado",
-                "Programas de desktop pelo winget e apps da Microsoft Store pela mesma via do botão " +
-                "\"Atualizar todos\" da Loja. Repete até não restar nenhuma atualização pendente.");
+                "Programas de desktop pelo winget, um pacote por vez (inclusive os que o modo em lote pula), " +
+                "e apps da Microsoft Store pela mesma via do botão \"Atualizar todos\" da Loja.");
             cartaoUpgrade.Marcado = true;
             cartaoUpgrade.Height = 84;
             cartaoUpgrade.AoMudar += delegate { AtualizarResumo(); };
