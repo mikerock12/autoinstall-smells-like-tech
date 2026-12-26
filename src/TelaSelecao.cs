@@ -287,8 +287,9 @@ namespace AutoInstall
 
         string TextoDica(ItemPrograma item)
         {
-            string rotDisco = item.Disco == "C" ? "Disco C: (padrão)" : "Disco " + item.Disco + ":";
-            return item.App.Nome + "\n" + item.App.Descricao + "\n" +
+            string rotDisco = item.App.PorCliente ? "Disco escolhido no " + ClienteJogos.De(item.App).Nome : item.Disco == "C" ? "Disco C: (padrão)" : "Disco " + item.Disco + ":";
+            string idade = ClassificacaoIndicativa.Texto(item.App);
+            return item.App.Nome + (idade.Length == 0 ? "" : " — " + idade) + "\n" + item.App.Descricao + "\n" +
                    item.App.Categoria + "  ·  " + rotDisco + "  ·  " + item.App.Vias;
         }
 
@@ -300,6 +301,23 @@ namespace AutoInstall
         void AbrirMenuDisco(ItemPrograma item, Point pontoLocal)
         {
             menuOpcoes.Items.Clear();
+
+            ClienteJogos cliente = ClienteJogos.De(item.App);
+            if (cliente != null)
+            {
+                foreach (string texto in new string[] {
+                    item.App.Nome + ": instalação por " + cliente.Nome,
+                    "O AutoInstall instala o cliente em silêncio e deixa o atalho do jogo na área de trabalho.",
+                    "Entre na sua conta, abra o atalho e confirme o download (e o disco) por lá." })
+                {
+                    var linha = new ToolStripMenuItem(texto);
+                    linha.Enabled = false;
+                    menuOpcoes.Items.Add(linha);
+                }
+                menuOpcoes.Items[0].Image = IconesApps.ObterPequeno(item.App.Chave);
+                menuOpcoes.Show(item, pontoLocal);
+                return;
+            }
 
             var cabecalho = new ToolStripMenuItem("Instalar " + item.App.Nome + " em:");
             cabecalho.Enabled = false;
@@ -404,11 +422,16 @@ namespace AutoInstall
             limpar.Click += delegate { MarcarVisiveis(false); };
             dono.Controls.Add(limpar);
 
+            var porIdade = Atalho("Jogos por idade ▾", 412, y, 134);
+            porIdade.AccessibleDescription = "Marca jogos sem Steam conforme a classificação indicativa";
+            porIdade.Click += delegate { AbrirMenuIdade(porIdade); };
+            dono.Controls.Add(porIdade);
+
             resultadoBusca = new Label();
             resultadoBusca.Font = new Font("Segoe UI", 9f);
             resultadoBusca.ForeColor = Tema.TextoSuave;
             resultadoBusca.TextAlign = ContentAlignment.MiddleRight;
-            resultadoBusca.SetBounds(416, y, 394, 28);
+            resultadoBusca.SetBounds(554, y, 256, 28);
             dono.Controls.Add(resultadoBusca);
 
             outLblBusca = new Label();
@@ -540,8 +563,8 @@ namespace AutoInstall
             const int ESQ = 22;
             const int GAP = 18;
             int larguraUtil = larguraCartao - 2 - ESQ * 2;
-            int larguraResultado = Math.Max(160, larguraCartao - 2 - ESQ - 416);
-            resultadoBusca.SetBounds(416, 90, larguraResultado, 28);
+            int larguraResultado = Math.Max(100, larguraCartao - 2 - ESQ - 554);
+            resultadoBusca.SetBounds(554, 90, larguraResultado, 28);
 
             int larguraCampo = Math.Max(220, (larguraUtil - GAP) / 2);
             lblBusca.SetBounds(ESQ, 128, larguraCampo, 20);
@@ -613,6 +636,49 @@ namespace AutoInstall
             return Catalogo.Corresponde(item.App, buscaApps.Text, categoria);
         }
 
+        void AbrirMenuIdade(Control dono)
+        {
+            menuOpcoes.Items.Clear();
+            var cab = new ToolStripMenuItem("Marcar os jogos sem Steam para qual idade?");
+            cab.Enabled = false;
+            menuOpcoes.Items.Add(cab);
+            menuOpcoes.Items.Add(new ToolStripSeparator());
+            foreach (int faixa in ClassificacaoIndicativa.Faixas)
+            {
+                int anos = faixa;
+                int n = itens.FindAll(delegate(ItemPrograma i) { return ServeParaIdade(i.App, anos); }).Count;
+                var op = new ToolStripMenuItem(ClassificacaoIndicativa.NomeFaixa(anos) + "  ·  " + n + " jogos");
+                op.Click += delegate { MarcarJogosPorIdade(anos); };
+                menuOpcoes.Items.Add(op);
+            }
+            menuOpcoes.Items.Add(new ToolStripSeparator());
+            var nota = new ToolStripMenuItem("Desmarca jogos acima da idade ou sem classificação confirmada.");
+            nota.Enabled = false;
+            menuOpcoes.Items.Add(nota);
+            menuOpcoes.Show(dono, new Point(0, dono.Height + 2));
+        }
+
+        static bool ServeParaIdade(AppCatalogo app, int anos)
+        {
+            int? idade = ClassificacaoIndicativa.Idade(app);
+            return idade.HasValue && idade.Value <= anos && !app.PelaSteam;
+        }
+
+        // Um clique: marca todos os jogos sem Steam permitidos para a idade. Os
+        // da Steam continuam a escolha do tecnico, desde que caibam na idade.
+        void MarcarJogosPorIdade(int anos)
+        {
+            foreach (ItemPrograma i in itens)
+            {
+                if (ClassificacaoIndicativa.De(i.App) == null) continue;
+                int? idade = ClassificacaoIndicativa.Idade(i.App);
+                if (ServeParaIdade(i.App, anos)) i.DefinirSemAvisar(true);
+                else if (anos < 18 && (!idade.HasValue || idade.Value > anos)) i.DefinirSemAvisar(false);
+            }
+            if (!cartaoApps.Marcado) cartaoApps.Marcado = true;
+            AtualizarResumo();
+        }
+
         void MarcarVisiveis(bool marcado)
         {
             foreach (ItemPrograma item in itens)
@@ -658,6 +724,8 @@ namespace AutoInstall
                 int visiveis = itens.FindAll(Corresponde).Count;
                 resultadoBusca.Text = string.Format("{0} de {1} aplicativos · {2} selecionados",
                     visiveis, Catalogo.Apps.Length, Escolhidos);
+                if (resultadoBusca.Width < 260)
+                    resultadoBusca.Text = string.Format("{0} apps · {1} marcados", visiveis, Escolhidos);
                 if (visiveis == 0) resultadoBusca.Text = "Nenhum resultado · " + Escolhidos + " selecionados";
             }
             var partes = new List<string>();

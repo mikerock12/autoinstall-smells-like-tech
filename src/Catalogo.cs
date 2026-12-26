@@ -13,6 +13,10 @@ namespace AutoInstall
         PowerShell,   // Alvo = comando PowerShell (o caso do "irm ... | iex")
         Direto,       // Alvo = URL do instalador oficial; Args = argumentos silenciosos
         ODT,          // Office Deployment Tool (InstaladorOffice.cs)
+        Steam,        // Alvo = appid na Steam          \
+        Epic,         // Alvo = id do app na Epic       | instala o cliente e deixa
+        GooglePlay,   // Alvo = pacote Android          | o atalho (JogosCliente.cs)
+        BlueStacks,   // Alvo = pacote Android          /
         GitHub        // Alvo = "dono/repositorio"; Padrao = regex do asset na ultima
                       // release estavel; Args = argumentos silenciosos;
                       // NomeInstalado = DisplayName que confirma a instalacao
@@ -24,7 +28,7 @@ namespace AutoInstall
         public string Alvo;
         public string Args;
         public string Padrao;          // so Via.GitHub
-        public string NomeInstalado;   // so Via.GitHub
+        public string NomeInstalado;   // Via.GitHub e Via.Direto
 
         public MetodoInstalacao(Via via, string alvo) { Via = via; Alvo = alvo; }
         public MetodoInstalacao(Via via, string alvo, string args) { Via = via; Alvo = alvo; Args = args; }
@@ -38,6 +42,10 @@ namespace AutoInstall
                 {
                     case Via.Winget: return "winget";
                     case Via.MSStore: return "Microsoft Store";
+                    case Via.Steam: return "Steam";
+                    case Via.Epic: return "Epic Games";
+                    case Via.GooglePlay: return "Google Play Games";
+                    case Via.BlueStacks: return "BlueStacks";
                     case Via.PowerShell: return "PowerShell";
                     case Via.Direto: return "instalador oficial";
                     case Via.ODT: return "Office Deployment Tool";
@@ -67,6 +75,15 @@ namespace AutoInstall
             Recomendado = recomendado;
             Metodos = metodos;
         }
+
+        public bool PelaSteam
+        {
+            get { return Metodos.Length > 0 && Metodos[0].Via == Via.Steam; }
+        }
+
+        // Steam, Epic, Google Play Games ou BlueStacks: o jogo e baixado por
+        // dentro do cliente, que tambem decide o disco.
+        public bool PorCliente { get { return ClienteJogos.De(this) != null; } }
 
         // "winget · instalador oficial" — mostrado em cinza ao lado do nome,
         // para o tecnico saber por onde a instalacao vai sair.
@@ -108,6 +125,10 @@ namespace AutoInstall
         public const string AUDIO = "Música e produção de áudio";
         public const string MODELAGEM = "3D, CAD e eletrônica";
         public const string JOGOS = "Jogos e plataformas";
+        public const string JOGOS_SEM_STEAM = "Jogos populares · sem Steam";
+        public const string JOGOS_LOW = "Jogos gratuitos · Low (PC simples)";
+        public const string JOGOS_MEDIUM = "Jogos gratuitos · Medium (placa de entrada)";
+        public const string JOGOS_HIGH = "Jogos gratuitos · High (PC gamer forte)";
         public const string SUPORTE = "Acesso remoto e redes";
         public const string DIAGNOSTICO = "Diagnóstico e manutenção";
         public const string ACESSIBILIDADE = "Acessibilidade e leitura";
@@ -117,12 +138,24 @@ namespace AutoInstall
         {
             NAVEGADORES, COMPACTADORES, TEXTO, PDF, COMUNICACAO,
             PRODUTIVIDADE, NUVEM, ESTUDOS, DESENVOLVIMENTO, IMAGEM,
-            VIDEO, AUDIO, MODELAGEM, JOGOS, SEGURANCA, IA, SUPORTE,
+            VIDEO, AUDIO, MODELAGEM, JOGOS, JOGOS_SEM_STEAM, JOGOS_LOW, JOGOS_MEDIUM, JOGOS_HIGH, SEGURANCA, IA, SUPORTE,
             DIAGNOSTICO, ACESSIBILIDADE, UTILITARIOS
         };
 
         static MetodoInstalacao Winget(string id) { return new MetodoInstalacao(Via.Winget, id); }
         static MetodoInstalacao Loja(string id) { return new MetodoInstalacao(Via.MSStore, id); }
+        static MetodoInstalacao Epic(string app) { return new MetodoInstalacao(Via.Epic, app); }
+        static MetodoInstalacao GooglePlay(string pacote) { return new MetodoInstalacao(Via.GooglePlay, pacote); }
+        static MetodoInstalacao BlueStacks(string pacote) { return new MetodoInstalacao(Via.BlueStacks, pacote); }
+        // Instalador que nao termina sozinho (abre o programa no fim): a
+        // conclusao e lida no registro, pelo nome instalado.
+        static MetodoInstalacao Direto(string url, string args, string nomeInstalado)
+        {
+            var m = new MetodoInstalacao(Via.Direto, url, args);
+            m.NomeInstalado = nomeInstalado;
+            return m;
+        }
+        static MetodoInstalacao Steam(string appId) { return new MetodoInstalacao(Via.Steam, appId); }
         static MetodoInstalacao Direto(string url, string args) { return new MetodoInstalacao(Via.Direto, url, args); }
         static MetodoInstalacao Ps(string comando) { return new MetodoInstalacao(Via.PowerShell, comando); }
         // Projetos de codigo aberto que publicam o instalador so nas releases
@@ -435,6 +468,151 @@ namespace AutoInstall
                 JOGOS, false, Winget("GOG.Galaxy")),
             new AppCatalogo("playnite", "Playnite", "Reúne bibliotecas de diferentes lojas de jogos.",
                 JOGOS, false, Winget("Playnite.Playnite")),
+            new AppCatalogo("googleplaygames", "Google Play Games", "Jogos Android oficiais no PC; requer conta Google.",
+                JOGOS, false, Winget("Google.PlayGames")),
+            new AppCatalogo("bluestacks", "BlueStacks", "Emulador Android para jogos de celular; requer conta Google.",
+                JOGOS, false, Winget("BlueStack.BlueStacks")),
+
+            // ---------------- Jogos populares que nao usam a Steam ----------------
+            // Os que tem instalador proprio entram em silencio; os demais saem
+            // pelo cliente oficial (ver JogosCliente.cs). O Free Fire e o Brawl
+            // Stars nao estao no Google Play Games para PC no Brasil, por isso
+            // usam o BlueStacks. O pacote "Roblox.Roblox" do winget e do tipo
+            // portable: so copia o instalador, sem instalar o jogo.
+            new AppCatalogo("roblox", "Roblox", "Milhões de jogos criados por usuários; requer conta.",
+                JOGOS_SEM_STEAM, false, Direto("https://www.roblox.com/download/client?os=win", "", "Roblox Player")),
+            new AppCatalogo("freefire", "Free Fire", "Battle royale de celular no PC, pelo BlueStacks; requer conta Google.",
+                JOGOS_SEM_STEAM, false, BlueStacks("com.dts.freefireth")),
+            new AppCatalogo("minecraft", "Minecraft Launcher", "Instala o iniciador oficial; o jogo é pago e requer conta Microsoft.",
+                JOGOS_SEM_STEAM, false, Winget("Mojang.MinecraftLauncher")),
+            new AppCatalogo("fortnite", "Fortnite", "Battle royale e criação de mapas, pela Epic Games; requer conta.",
+                JOGOS_SEM_STEAM, false, Epic("Fortnite")),
+            new AppCatalogo("fallguys", "Fall Guys", "Corrida de obstáculos com até 40 jogadores, pela Epic Games.",
+                JOGOS_SEM_STEAM, false, Epic("0a2d9f6403244d12969e11da6713137b")),
+            new AppCatalogo("rocketleague", "Rocket League", "Futebol com carros, pela Epic Games; requer conta.",
+                JOGOS_SEM_STEAM, false, Epic("Sugar")),
+            new AppCatalogo("subwaysurfers", "Subway Surfers", "Corrida nos trilhos, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.kiloo.subwaysurf")),
+            new AppCatalogo("talkingtom2", "Meu Talking Tom 2", "Cuide do gato virtual, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.outfit7.mytalkingtom2")),
+            new AppCatalogo("hillclimb", "Hill Climb Racing", "Corrida nas montanhas, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.fingersoft.hillclimb")),
+            new AppCatalogo("clashroyale", "Clash Royale", "Duelos de cartas em tempo real, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.supercell.clashroyale")),
+            new AppCatalogo("clashofclans", "Clash of Clans", "Construção de vila e batalhas, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.supercell.clashofclans")),
+            new AppCatalogo("brawlstars", "Brawl Stars", "Batalhas rápidas 3x3, pelo BlueStacks; requer conta Google.",
+                JOGOS_SEM_STEAM, false, BlueStacks("com.supercell.brawlstars")),
+            new AppCatalogo("cookierun", "CookieRun: Kingdom", "RPG de biscoitos e construção de reino, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.devsisters.ck")),
+            new AppCatalogo("fruitninja", "Fruit Ninja", "Corte frutas na tela, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.halfbrick.fruitninjafree")),
+            new AppCatalogo("jetpackjoyride", "Jetpack Joyride", "Corrida com mochila a jato, pelo Google Play Games.",
+                JOGOS_SEM_STEAM, false, GooglePlay("com.halfbrick.jetpackjoyride")),
+            new AppCatalogo("pokemontcglive", "Pokémon TCG Live", "Jogo de cartas Pokémon oficial; requer conta.",
+                JOGOS_SEM_STEAM, false, Winget("ThePokemonCompany.PokemonTCGLive")),
+            new AppCatalogo("supertux", "SuperTux", "Plataforma 2D de código aberto; joga sem internet.",
+                JOGOS_SEM_STEAM, false, Winget("SuperTux.SuperTux")),
+            new AppCatalogo("luanti", "Luanti", "Mundo de blocos livre e gratuito (antigo Minetest).",
+                JOGOS_SEM_STEAM, false, Winget("LuantiTeam.Luanti")),
+
+            // ---------------- Jogos gratuitos por porte do PC ----------------
+            // Todos sao gratuitos para jogar; varios vendem itens opcionais.
+            // Faixas pela placa RECOMENDADA pelo fabricante na pagina da Steam:
+            //   Low    = video integrado ou placa antiga;
+            //   Medium = ate a classe GTX 1060;
+            //   High   = GTX 1660 / RTX 2060 ou melhor, com 16 GB de RAM.
+            // tools\verificar-catalogo.ps1 confere se seguem gratuitos.
+            new AppCatalogo("lol", "League of Legends",
+                "Estratégia 5x5 (MOBA); requer conta Riot.",
+                JOGOS_LOW, false, Winget("RiotGames.LeagueOfLegends.BR")),
+            new AppCatalogo("valorant", "VALORANT",
+                "Tiro tático 5x5; menor de idade só com autorização dos pais. Win 11 exige TPM 2.0.",
+                JOGOS_LOW, false, Winget("RiotGames.Valorant.BR")),
+            new AppCatalogo("dota2", "Dota 2",
+                "Estratégia 5x5 (MOBA). Mínimo: 4 GB RAM · 60 GB livres.",
+                JOGOS_LOW, false, Steam("570")),
+            new AppCatalogo("tf2", "Team Fortress 2",
+                "Tiro em equipes por classes. Rec.: 1 GB RAM · 15 GB livres.",
+                JOGOS_LOW, false, Steam("440")),
+            new AppCatalogo("brawlhalla", "Brawlhalla",
+                "Luta em plataformas para até 8. Rec.: 4 GB RAM · 2 GB livres.",
+                JOGOS_LOW, false, Steam("291550")),
+            new AppCatalogo("stumbleguys", "Stumble Guys",
+                "Corrida de obstáculos para até 32. Mínimo: 4 GB de RAM.",
+                JOGOS_LOW, false, Steam("1677740")),
+            new AppCatalogo("albion", "Albion Online",
+                "MMORPG de mundo aberto. Rec.: 8 GB de RAM.",
+                JOGOS_LOW, false, Steam("761890")),
+            new AppCatalogo("osu", "osu!",
+                "Jogo de ritmo de código aberto, no mouse ou teclado.",
+                JOGOS_LOW, false, Winget("ppy.osu")),
+            new AppCatalogo("supertuxkart", "SuperTuxKart",
+                "Corrida de kart de código aberto; joga sem internet.",
+                JOGOS_LOW, false, Winget("SuperTuxKart.SuperTuxKart")),
+            new AppCatalogo("openttd", "OpenTTD",
+                "Simulador de transportes de código aberto; joga sem internet.",
+                JOGOS_LOW, false, Winget("OpenTTD.OpenTTD")),
+            new AppCatalogo("cs2", "Counter-Strike 2",
+                "Tiro tático 5x5. Mínimo: 8 GB de RAM, vídeo DX11; 85 GB livres.",
+                JOGOS_MEDIUM, false, Steam("730")),
+            new AppCatalogo("apex", "Apex Legends",
+                "Battle royale em trios. Rec.: GTX 970, 8 GB RAM · 75 GB livres.",
+                JOGOS_MEDIUM, false, Steam("1172470")),
+            new AppCatalogo("overwatch", "Overwatch",
+                "Tiro em equipes com heróis. Rec.: GTX 1060, 8 GB RAM · 50 GB livres.",
+                JOGOS_MEDIUM, false, Steam("2357570")),
+            new AppCatalogo("warframe", "Warframe",
+                "Ação cooperativa espacial; baixa cerca de 75 GB ao abrir.",
+                JOGOS_MEDIUM, false, Winget("DigitalExtremes.Warframe")),
+            new AppCatalogo("warthunder", "War Thunder",
+                "Tanques, aviões e navios. Rec.: GTX 1060, 16 GB RAM · 95 GB livres.",
+                JOGOS_MEDIUM, false, Steam("236390")),
+            new AppCatalogo("pubg", "PUBG: BATTLEGROUNDS",
+                "Battle royale realista. Rec.: GTX 1060, 16 GB RAM · 50 GB livres.",
+                JOGOS_MEDIUM, false, Steam("578080")),
+            new AppCatalogo("warzone", "Call of Duty: Warzone",
+                "Battle royale. Rec.: GTX 1060, 12 GB RAM · 125 GB livres.",
+                JOGOS_MEDIUM, false, Steam("1962663")),
+            new AppCatalogo("deltaforce", "Delta Force",
+                "Tiro em guerra moderna. Rec.: GTX 1060, 16 GB RAM · 88 GB livres.",
+                JOGOS_MEDIUM, false, Steam("2507950")),
+            new AppCatalogo("pathofexile", "Path of Exile",
+                "RPG de ação. Rec.: GTX 1050 Ti, 16 GB RAM · 40 GB livres.",
+                JOGOS_MEDIUM, false, Steam("238960")),
+            new AppCatalogo("trackmania", "Trackmania",
+                "Corrida contra o tempo. Rec.: GTX 970, 8 GB RAM · 3 GB livres.",
+                JOGOS_MEDIUM, false, Steam("2225070")),
+            new AppCatalogo("marvelrivals", "Marvel Rivals",
+                "Tiro em equipes com heróis. Rec.: RTX 2060 Super, 16 GB RAM · 70 GB livres.",
+                JOGOS_HIGH, false, Steam("2767030")),
+            new AppCatalogo("thefinals", "THE FINALS",
+                "Tiro com cenário destrutível. Rec.: RTX 2070, 16 GB RAM · 92 GB livres.",
+                JOGOS_HIGH, false, Steam("2073850")),
+            new AppCatalogo("haloinfinite", "Halo Infinite",
+                "Multijogador gratuito; a campanha é paga. Rec.: RTX 2070, 16 GB RAM · 50 GB livres.",
+                JOGOS_HIGH, false, Steam("1240440")),
+            new AppCatalogo("firstdescendant", "The First Descendant",
+                "Tiro cooperativo com saque. Rec.: RTX 2060, 16 GB RAM · 100 GB livres.",
+                JOGOS_HIGH, false, Steam("2074920")),
+            new AppCatalogo("wutheringwaves", "Wuthering Waves",
+                "RPG de ação em mundo aberto. Rec.: RTX 2060, 32 GB RAM · 150 GB livres.",
+                JOGOS_HIGH, false, Steam("3513350")),
+            new AppCatalogo("infinitynikki", "Infinity Nikki",
+                "Aventura e moda em mundo aberto. Rec.: RTX 2060, 16 GB RAM · 60 GB livres.",
+                JOGOS_HIGH, false, Steam("3164330")),
+            new AppCatalogo("wherewindsmeet", "Where Winds Meet",
+                "RPG wuxia em mundo aberto. Rec.: RTX 2070 Super, 32 GB RAM · 200 GB livres.",
+                JOGOS_HIGH, false, Steam("3564740")),
+            new AppCatalogo("skate", "skate.",
+                "Skate em mundo aberto. Rec.: RTX 3060, 16 GB RAM · 25 GB livres.",
+                JOGOS_HIGH, false, Steam("3354750")),
+            new AppCatalogo("lostark", "Lost Ark",
+                "MMORPG de ação. Rec.: GTX 1660 Super, 16 GB RAM · 110 GB livres.",
+                JOGOS_HIGH, false, Steam("1599340")),
+            new AppCatalogo("throneandliberty", "Throne and Liberty",
+                "MMORPG de grandes batalhas. Rec.: GTX 1660, 16 GB RAM · 63 GB livres.",
+                JOGOS_HIGH, false, Steam("2429640")),
 
             new AppCatalogo("keepassxc", "KeePassXC", "Cofre de senhas local com banco criptografado.",
                 SEGURANCA, false, Winget("KeePassXCTeam.KeePassXC")),
@@ -525,7 +703,8 @@ namespace AutoInstall
         {
             if (!string.IsNullOrEmpty(categoria) && app.Categoria != categoria) return false;
             if (string.IsNullOrWhiteSpace(termo)) return true;
-            string texto = app.Nome + " " + app.Descricao + " " + app.Categoria;
+            string texto = app.Nome + " " + app.Descricao + " " + app.Categoria +
+                " " + ClassificacaoIndicativa.Texto(app);
             return CultureInfo.GetCultureInfo("pt-BR").CompareInfo.IndexOf(texto, termo.Trim(),
                 CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
         }

@@ -1,0 +1,23 @@
+name: Bancada - instalacao real de jogos
+on:
+  workflow_dispatch:
+    inputs:
+      chaves:
+        description: Chaves do catalogo, separadas por virgula
+        default: roblox,supertux,luanti,minecraft,fortnite,subwaysurfers,freefire
+permissions:
+  contents: read
+jobs:
+  instalar:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: build.bat
+      - name: Instalar
+        shell: powershell
+        env:
+          CHAVES: ${{ inputs.chaves }}
+        run: ./tools/bancada-jogos.ps1 -Chaves $env:CHAVES

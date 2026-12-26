@@ -588,7 +588,14 @@ namespace AutoInstall
                         !string.Equals(app.Disco, "C", StringComparison.OrdinalIgnoreCase))
                         ? " [disco " + app.Disco + ":]"
                         : "";
-                    sb.AppendLine(string.Format("  • {0}{1}{2} — {3}", app.Nome, versao, disco, app.Status));
+                    string idade = ClassificacaoIndicativa.Texto(Catalogo.Achar(app.Id));
+                    if (idade.Length > 0) idade = " (" + idade + ")";
+                    sb.AppendLine(string.Format("  • {0}{1}{2}{3} — {4}", app.Nome, idade, versao, disco, app.Status));
+                }
+                if (e.Apps.Exists(delegate(AppInstalado a) { return ClienteJogos.FaltaConfirmar(a.Status); }))
+                {
+                    sb.AppendLine("  Para terminar os jogos com atalho: abra a pasta \"" + ClienteJogos.PASTA + "\" na área de trabalho,");
+                    sb.AppendLine("  entre na conta de cada cliente e confirme o download.");
                 }
                 int faltando = e.Escolhidos.Count - e.Apps.Count;
                 if (faltando > 0)
