@@ -62,7 +62,7 @@ instalador, o hash em cache fica defasado e a instalação falha com
 - **Cabeçalho padronizado** no mesmo estilo escuro/laranja do aplicativo, com botões de minimizar, maximizar/restaurar e fechar, arraste pela barra superior e duplo clique para maximizar/restaurar.
 - **Ajuste automático à tela e redimensionamento pelos cantos e bordas**: todas as telas (escolha, progresso, reinicialização e relatório) acompanham o tamanho da janela, expandindo o catálogo para até 3 colunas em monitores largos.
 - **Memória da janela**: grava em `%ProgramData%\SmellsLikeTech\AutoInstall\janela.json` se foi fechada maximizada ou restaurada, junto com a posição e o tamanho na tela (reajustando automaticamente caso o monitor anterior não esteja conectado). Em `--preview`, nada é lido nem gravado.
-- **Ícones e descrição ao passar o mouse**: cada um dos 115 aplicativos exibe um ícone próprio ao lado do nome e mostra sua breve descrição, categoria, disco escolhido e via de instalação em tooltip estilizado ao parar o mouse sobre o item.
+- **Ícones e descrição ao passar o mouse**: cada um dos 165 aplicativos exibe um ícone próprio ao lado do nome e mostra sua breve descrição, categoria, disco escolhido e via de instalação em tooltip estilizado ao parar o mouse sobre o item.
 - **Escolha do disco por aplicativo (`⋯`)**: cada aplicativo tem um selo de disco e o botão de três pontinhos (`⋯`) para escolher em qual disco local NTFS será instalado. O disco padrão é o **C:**; ao escolher outro disco (como **D:**), o AutoInstall passa o destino (`D:\Program Files\<App>`) pelo `--location` do winget ou argumentos silenciosos de MSI/Inno Setup/NSIS, com fallback transparente quando o instalador do fabricante só aceita o disco do sistema (como o Microsoft 365 Click-to-Run).
 
 ### Instalação de programas
@@ -78,7 +78,7 @@ Catálogo por categorias com múltiplas estratégias de instalação:
 
 A instalação é validada pelo estado real do sistema, e não apenas pelo código de saída do instalador.
 
-São **115 aplicativos em 20 categorias**, com busca por nome, descrição ou
+São **165 aplicativos em 24 categorias**, com busca por nome, descrição ou
 finalidade (sem distinção de acentos) e filtro por categoria:
 
 - uso geral: navegadores, compactadores, documentos, PDF e digitalização,
@@ -113,6 +113,39 @@ escolhas em outras categorias permanecem marcadas. Limpe a busca e selecione
 **Recomendados** restaura a seleção padrão do catálogo. Os novos aplicativos
 ficam desmarcados por padrão. Contas, licenças e configurações específicas de
 cada aplicativo continuam sendo necessárias quando aplicável.
+
+### Jogos por porte do PC, sem Steam e por idade (versão 2.8.0)
+
+![Jogos com classificação indicativa](docs/tela-6-jogos.png)
+
+São 48 jogos em quatro categorias, todos desmarcados por padrão:
+
+- **Low** (PC simples), **Medium** (placa de entrada, até a classe GTX 1060) e
+  **High** (GTX 1660/RTX 2060 ou melhor): dez jogos gratuitos em cada faixa,
+  separados pela placa que o fabricante recomenda;
+- **Populares sem Steam**: Roblox, Free Fire, Minecraft, Fortnite, Fall Guys,
+  Rocket League, Subway Surfers, Brawl Stars, Clash Royale e outros. O Minecraft
+  é o único pago: o AutoInstall instala apenas o iniciador oficial.
+
+**Classificação indicativa.** Cada jogo mostra um selo com a classificação
+brasileira (L, 6, 10, 12, 14, 16 ou 18), que também aparece na dica, na busca
+("16 anos") e no relatório. O botão **Jogos por idade** marca de uma vez os jogos
+sem Steam permitidos para a idade escolhida e desmarca os que passam dela. Fontes:
+páginas da Steam e do Google Play no Brasil, conferidas em dezembro de 2026;
+quando divergem, vale a mais alta. O selo **?** indica classificação não
+confirmada. As classificações mudam: confirme na loja em caso de dúvida.
+
+**O que fica pronto sozinho.** Jogos com instalador próprio são instalados em
+silêncio e conferidos na máquina. Jogos distribuídos por um cliente (Steam, Epic
+Games, Google Play Games ou BlueStacks) exigem a conta do dono do PC: o
+AutoInstall instala o cliente em silêncio e deixa, na pasta **Jogos gratuitos** da
+área de trabalho, um atalho que abre a instalação do jogo. O relatório diz que
+falta confirmar e nunca chama esse jogo de "instalado". O Free Fire e o Brawl
+Stars não estão no Google Play Games para PC no Brasil e por isso usam o
+BlueStacks.
+
+`tools/bancada-jogos.ps1` instala itens de verdade pelo código do AutoInstall e só
+deve rodar em máquina descartável; o workflow **Bancada** faz isso no GitHub.
 
 ### Atualização do software instalado (versão 2.7.0)
 

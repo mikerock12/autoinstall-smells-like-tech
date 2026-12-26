@@ -30,14 +30,24 @@ if (Test-Path $pasta) {
         else { Write-Host "$($_.Name): $((Get-Content $_.FullName)[1])" }
     }
 }
-Write-Host "`n==== ROBLOX ===="
+Write-Host "`n==== REGISTRO E DISCO ===="
 foreach ($k in 'HKLM:\SOFTWARE','HKLM:\SOFTWARE\WOW6432Node','HKCU:\SOFTWARE') {
     Get-ChildItem "$k\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue | Get-ItemProperty |
-        Where-Object { $_.DisplayName -match 'Roblox|BlueStacks|Play Games|Epic|Luanti|SuperTux|Pok|Minecraft' } |
-        ForEach-Object { Write-Host "$k | $($_.PSChildName) | $($_.DisplayName) | $($_.DisplayVersion)" }
+        Where-Object { $_.DisplayName -match 'Roblox|BlueStacks|Play Games|Epic|Luanti|SuperTux|Pok|Minecraft|Riot|League|VALORANT|osu' } |
+        ForEach-Object { Write-Host "$k | $($_.PSChildName) | $($_.DisplayName) | $($_.DisplayVersion) | $($_.InstallLocation) | $($_.UninstallString)" }
 }
-Get-ChildItem "$env:LOCALAPPDATA\Roblox\Versions", "${env:ProgramFiles(x86)}\Roblox\Versions" -Recurse -Filter RobloxPlayerBeta.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
-Get-Process | Where-Object { $_.ProcessName -match 'Roblox|HD-|Epic|PlayGames' } | ForEach-Object { Write-Host "aberto: $($_.ProcessName)" }
+foreach ($d in "$env:LOCALAPPDATA\Roblox", "${env:ProgramFiles(x86)}\Roblox", "$env:ProgramFiles\Roblox", 'C:\Riot Games', "$env:ProgramFiles\BlueStacks_nxt") {
+    if (-not (Test-Path $d)) { continue }
+    $arq = Get-ChildItem $d -Recurse -File -Force -ErrorAction SilentlyContinue
+    Write-Host ("{0}: {1} arquivos, {2:N0} MB" -f $d, @($arq).Count, (($arq | Measure-Object Length -Sum).Sum / 1MB))
+    $arq | Where-Object Extension -eq '.exe' | Select-Object -First 12 | ForEach-Object { Write-Host "    $($_.FullName)" }
+}
+Get-Process | Where-Object { $_.ProcessName -match 'Roblox|HD-|Epic|PlayGames|Riot|osu|Warframe|Minecraft|slt-' } | ForEach-Object { Write-Host "aberto: $($_.ProcessName) | $($_.MainWindowTitle)" }
 if (Test-Path "$env:ProgramData\BlueStacks_nxt\bluestacks.conf") { Select-String -Path "$env:ProgramData\BlueStacks_nxt\bluestacks.conf" -Pattern '^bst\.instance\.' | Select-Object -First 2 | ForEach-Object { Write-Host $_.Line } }
+if ($falhas) {
+    Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter *.log -ErrorAction SilentlyContinue |
+        Where-Object Name -match 'Pok|BlueStack|Roblox' | Select-Object -Last 1 | ForEach-Object {
+            Write-Host "---- $($_.Name)"; Get-Content $_.FullName | Select-String 'error|return value 3|1603|condition|failed' | Select-Object -First 30 | ForEach-Object { Write-Host $_.Line } }
+}
 Write-Host "Falhas: $falhas"
 exit $falhas

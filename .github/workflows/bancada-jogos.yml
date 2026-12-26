@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        grupo: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.chaves) || '["roblox","supertux,luanti,pokemontcglive,minecraft,supertuxkart,openttd,osu","fortnite,rocketleague","subwaysurfers,fruitninja","freefire,brawlstars","lol","valorant","warframe","dota2"]') }}
+        grupo: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.chaves) || '["roblox","pokemontcglive","freefire","lol","valorant"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Build
