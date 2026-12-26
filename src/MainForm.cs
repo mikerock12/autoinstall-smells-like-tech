@@ -1010,6 +1010,7 @@ namespace AutoInstall
                 app.Disco = estado.ObterDisco(a.Chave);
                 app.Versao = versoes[n % versoes.Length];
                 app.Status = n % 7 == 3 ? "já estava instalado" : "instalado";
+                if (ClienteJogos.BaixaAoAbrir(a)) app.Status += " — o restante do jogo é baixado ao abrir";
                 if (a.PorCliente) { app.Versao = null; app.Status = ClienteJogos.De(a).Status; }
                 fake.Apps.Add(app);
                 n++;

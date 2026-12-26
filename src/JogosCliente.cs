@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace AutoInstall
 {
@@ -86,6 +87,44 @@ namespace AutoInstall
             return arquivo;
         }
 
+        // Jogos cujo instalador oficial entrega so o iniciador: o Windows ja os
+        // lista como instalados, mas o conteudo e baixado na primeira abertura.
+        static readonly string[] BaixamAoAbrir = new string[] { "lol", "valorant", "warframe", "minecraft" };
+
+        public static bool BaixaAoAbrir(AppCatalogo app)
+        {
+            return Array.IndexOf(BaixamAoAbrir, app.Chave) >= 0;
+        }
+
+        // Pacote portatil do winget nao cria atalho nenhum. Procura o programa
+        // na pasta que o winget registrou e poe o atalho junto dos outros jogos.
+        public static string AtalhoDePortatil(AppCatalogo app, string exe)
+        {
+            string id = app.Metodos[0].Alvo;
+            foreach (RegistryHive raiz in new RegistryHive[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+                using (RegistryKey b = RegistryKey.OpenBaseKey(raiz, RegistryView.Registry64))
+                using (RegistryKey un = b.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall"))
+                {
+                    if (un == null) continue;
+                    foreach (string sub in un.GetSubKeyNames())
+                    {
+                        if (!sub.StartsWith(id + "_", StringComparison.OrdinalIgnoreCase)) continue;
+                        using (RegistryKey k = un.OpenSubKey(sub))
+                        {
+                            string pasta = k == null ? null : k.GetValue("InstallLocation") as string;
+                            if (string.IsNullOrEmpty(pasta) || !Directory.Exists(pasta)) continue;
+                            string[] achados = Directory.GetFiles(pasta, exe, SearchOption.AllDirectories);
+                            if (achados.Length == 0) continue;
+                            Directory.CreateDirectory(PastaAtalhos());
+                            string lnk = Path.Combine(PastaAtalhos(), InstaladorApps.NomeSeguro(app.Nome, app.Chave) + ".lnk");
+                            CriarLnk(lnk, achados[0], "");
+                            return lnk;
+                        }
+                    }
+                }
+            return null;
+        }
+
         static string LerConf()
         {
             try
@@ -113,6 +152,7 @@ namespace AutoInstall
             Type tl = lnk.GetType();
             tl.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { alvo });
             tl.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { args });
+            tl.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { Path.GetDirectoryName(alvo) });
             tl.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
         }
     }

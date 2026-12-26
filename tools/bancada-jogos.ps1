@@ -47,7 +47,7 @@ if (Test-Path "$env:ProgramData\BlueStacks_nxt\bluestacks.conf") { Select-String
 if ($falhas) {
     Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter *.log -ErrorAction SilentlyContinue |
         Where-Object Name -match 'Pok|BlueStack|Roblox' | Select-Object -Last 1 | ForEach-Object {
-            Write-Host "---- $($_.Name)"; Get-Content $_.FullName | Select-String 'error|return value 3|1603|condition|failed' | Select-Object -First 30 | ForEach-Object { Write-Host $_.Line } }
+            Write-Host "---- $($_.Name)"; $l = Get-Content $_.FullName; $n = ($l | Select-String 'Return value 3' | Select-Object -First 1).LineNumber; if ($n) { $l[([Math]::Max(0, $n - 14))..$n] | ForEach-Object { Write-Host "  $_" } }; $l | Select-String 'error|return value 3|1603|condition|failed' | Select-Object -First 30 | ForEach-Object { Write-Host $_.Line } }
 }
 Write-Host "Falhas: $falhas"
 exit $falhas

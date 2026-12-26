@@ -198,6 +198,8 @@ class RegressionTests
         Conferir(todosJogos.Where(a => a.PorCliente).All(a => Catalogo.Achar(ClienteJogos.De(a).Chave).Categoria == Catalogo.JOGOS), "Todo cliente de jogos existe no catalogo");
         Conferir(ClienteJogos.ArgumentosBlueStacks("bst.feature=1\nbst.instance.Tiramisu64.adb_port=\"5555\"\n", "a.b") ==
             "--instance Tiramisu64 --cmd installApp --package \"a.b\" --store \"com.android.vending\"", "Instancia do BlueStacks lida da configuracao");
+        Conferir(todosJogos.Where(ClienteJogos.BaixaAoAbrir).Select(a => a.Chave).OrderBy(c => c).SequenceEqual(new[] { "lol", "minecraft", "valorant", "warframe" }),
+            "Jogos que terminam de baixar ao abrir");
         Conferir(ClienteJogos.ArgumentosBlueStacks("", "a.b").StartsWith("--cmd installApp"), "BlueStacks sem configuracao");
 
         using (var tela = new TelaSelecao())

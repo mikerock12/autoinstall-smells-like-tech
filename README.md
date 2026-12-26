@@ -136,7 +136,9 @@ quando divergem, vale a mais alta. O selo **?** indica classificação não
 confirmada. As classificações mudam: confirme na loja em caso de dúvida.
 
 **O que fica pronto sozinho.** Jogos com instalador próprio são instalados em
-silêncio e conferidos na máquina. Jogos distribuídos por um cliente (Steam, Epic
+silêncio e conferidos na máquina. League of Legends, VALORANT, Warframe e
+Minecraft instalam só o iniciador; o restante é baixado na primeira abertura, e o
+relatório avisa. Jogos distribuídos por um cliente (Steam, Epic
 Games, Google Play Games ou BlueStacks) exigem a conta do dono do PC: o
 AutoInstall instala o cliente em silêncio e deixa, na pasta **Jogos gratuitos** da
 área de trabalho, um atalho que abre a instalação do jogo. O relatório diz que

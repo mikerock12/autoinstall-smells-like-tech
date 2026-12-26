@@ -470,6 +470,14 @@ namespace AutoInstall
                     app.Status = jaEstava
                         ? "já estava instalado/atualizado"
                         : (i == 0 ? "instalado" : "instalado (" + m.Rotulo + ")");
+                    if (ClienteJogos.BaixaAoAbrir(alvo)) app.Status += " — o restante do jogo é baixado ao abrir";
+                    if (alvo.Chave == "luanti")
+                        try
+                        {
+                            if (ClienteJogos.AtalhoDePortatil(alvo, "luanti.exe") == null)
+                                log(alvo.Nome + ": não encontrei o programa para criar o atalho.");
+                        }
+                        catch (Exception ex) { log(alvo.Nome + ": atalho não criado — " + ex.Message); }
                     log(string.Format("{0} — {1}{2}", app.Nome, app.Status,
                         app.Versao == null ? "" : " (versão " + app.Versao + ")"));
                     return app;
