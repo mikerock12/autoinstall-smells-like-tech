@@ -347,7 +347,13 @@ namespace AutoInstall
         {
             string d = NormalizarDisco(disco);
             if (d == "C" || alvo == null) return null;
-            string nome = alvo.Nome ?? alvo.Chave ?? "App";
+            return d + @":\Program Files\" + NomeSeguro(alvo.Nome, alvo.Chave);
+        }
+
+        // Nome do programa como nome de pasta ou arquivo valido no Windows.
+        public static string NomeSeguro(string nomeApp, string reserva)
+        {
+            string nome = nomeApp ?? reserva ?? "App";
             int par = nome.IndexOf('(');
             if (par > 0) nome = nome.Substring(0, par);
             var sb = new StringBuilder();
@@ -358,8 +364,7 @@ namespace AutoInstall
                 sb.Append(ch);
             }
             string limpo = sb.ToString().Trim().TrimEnd('.');
-            if (limpo.Length == 0) limpo = alvo.Chave ?? "App";
-            return d + @":\Program Files\" + limpo;
+            return limpo.Length == 0 ? (reserva ?? "App") : limpo;
         }
 
         public static string ArgumentosInstaladorComDisco(string extensao, string argsBase, string pastaDestino)
@@ -413,6 +418,9 @@ namespace AutoInstall
                 log(alvo.Nome + ": já estava instalado — mantido.");
                 return app;
             }
+
+            ClienteJogos cliente = ClienteJogos.De(alvo);
+            if (cliente != null) return PrepararPeloCliente(alvo, cliente, app, log, progresso);
 
             if (discoEfetivo != "C" && !Directory.Exists(discoEfetivo + @":\"))
             {
@@ -471,6 +479,77 @@ namespace AutoInstall
             app.Status = "falhou" + (ultimoMotivo == null ? "" : ": " + ultimoMotivo);
             log(alvo.Nome + " — " + app.Status);
             return app;
+        }
+
+        // Garante o cliente em silencio e deixa o atalho que abre a instalacao
+        // do jogo. O download depende da conta do usuario (ver ClienteJogos).
+        AppInstalado PrepararPeloCliente(AppCatalogo alvo, ClienteJogos cliente, AppInstalado app,
+            Action<string> log, Action<int, string> progresso)
+        {
+            app.Disco = "C";
+            try
+            {
+                AppInstalado c = Instalar(Catalogo.Achar(cliente.Chave), "C", log, progresso);
+                if (Conferir(Catalogo.Achar(cliente.Chave)) == null)
+                {
+                    app.Status = "falhou: " + cliente.Nome + " não pôde ser instalado (" + c.Status + ")";
+                    log(alvo.Nome + " — " + app.Status);
+                    return app;
+                }
+                string atalho = cliente.CriarAtalho(ClienteJogos.PastaAtalhos(), alvo.Nome, alvo.Metodos[0].Alvo);
+                app.Status = cliente.Status;
+                log(alvo.Nome + ": atalho criado em " + atalho + ".");
+            }
+            catch (Exception ex)
+            {
+                app.Status = "falhou: não consegui criar o atalho do jogo (" + ex.Message + ")";
+                log(alvo.Nome + " — " + app.Status);
+            }
+            return app;
+        }
+
+        // Para instaladores que, no fim, abrem o programa e continuam rodando:
+        // espera o registro de desinstalacao aparecer, nao o processo sair, e
+        // fecha o que o instalador deixou aberto.
+        static ResultadoExec RodarAteRegistrar(string exe, string args, string nome, Action<string> log)
+        {
+            var r = new ResultadoExec();
+            DateTime inicio = DateTime.Now;
+            using (Process p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false }))
+            {
+                while ((DateTime.Now - inicio).TotalMinutes < 15)
+                {
+                    bool saiu = p.WaitForExit(3000);
+                    if (VersaoNoRegistro(nome) != null)
+                    {
+                        if (!saiu) p.WaitForExit(30000);
+                        FecharAbertosDesde(inicio, nome, log);
+                        try { if (!p.HasExited) p.Kill(); } catch { }
+                        return r;
+                    }
+                    if (saiu && (DateTime.Now - p.ExitTime).TotalSeconds > 60) { r.Codigo = p.ExitCode == 0 ? -1 : p.ExitCode; return r; }
+                }
+                try { if (!p.HasExited) p.Kill(); } catch { }
+            }
+            r.Codigo = -1;
+            return r;
+        }
+
+        // So fecha processos abertos por esta instalacao cujo nome comeca com a
+        // primeira palavra do programa ("Roblox Player" -> RobloxPlayerBeta).
+        static void FecharAbertosDesde(DateTime inicio, string nome, Action<string> log)
+        {
+            string prefixo = nome.Split(' ')[0];
+            foreach (Process p in Process.GetProcesses())
+                try
+                {
+                    if (p.ProcessName.StartsWith(prefixo, StringComparison.OrdinalIgnoreCase) && p.StartTime >= inicio)
+                    {
+                        p.Kill();
+                        log("    janela aberta pelo instalador fechada (" + p.ProcessName + ").");
+                    }
+                }
+                catch { }
         }
 
         // Roda UM metodo. Nao decide nada sobre sucesso: quem confere e o
@@ -710,7 +789,9 @@ namespace AutoInstall
                 else
                 {
                     log(alvo.Nome + ": executando o instalador oficial em silêncio...");
-                    r = Executor.Rodar(arquivo, argsFinais);
+                    r = m.NomeInstalado == null
+                        ? Executor.Rodar(arquivo, argsFinais)
+                        : RodarAteRegistrar(arquivo, argsFinais, m.NomeInstalado, log);
                 }
                 // 3010 = instalou, pede reinicializacao depois
                 if (r.Codigo == 0 || r.Codigo == 3010)
@@ -1013,7 +1094,9 @@ namespace AutoInstall
                     string v = ObterVersao(m.Alvo);
                     if (v != null) return v;
                 }
-                if (m.Via == Via.GitHub)
+                if (m.Via == Via.Steam && JogosSteam.Instalado(JogosSteam.PastaCliente(), m.Alvo))
+                    return "?";
+                if (m.NomeInstalado != null)
                 {
                     string v = VersaoNoRegistro(m.NomeInstalado);
                     if (v != null) return v;

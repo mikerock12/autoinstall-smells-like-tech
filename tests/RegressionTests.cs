@@ -137,6 +137,85 @@ class RegressionTests
     {
         return (T)objeto.GetType().GetField(nome, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(objeto);
     }
+    static void TestarJogosGratuitos()
+    {
+        foreach (string c in new[] { Catalogo.JOGOS_LOW, Catalogo.JOGOS_MEDIUM, Catalogo.JOGOS_HIGH })
+        {
+            var jogos = Catalogo.Da(c);
+            Conferir(jogos.Count == 10 && jogos.All(a => !a.Recomendado && a.Metodos.Length == 1), "Faixa deve ter dez jogos opcionais: " + c);
+            Conferir(Array.IndexOf(Catalogo.Categorias, c) > Array.IndexOf(Catalogo.Categorias, Catalogo.JOGOS),
+                "O cliente Steam escolhido pelo tecnico deve ser instalado antes dos jogos");
+        }
+        var pelaSteam = Catalogo.Apps.Where(a => a.PelaSteam).ToList();
+        Conferir(pelaSteam.Count == 24 && pelaSteam.All(a => a.Metodos[0].Alvo.All(char.IsDigit) && a.Vias == "Steam") &&
+            pelaSteam.Select(a => a.Metodos[0].Alvo).Distinct().Count() == 24, "Jogos da Steam precisam de appid numerico e unico");
+        Conferir(!Catalogo.Achar("steam").PelaSteam, "O cliente Steam vem do winget");
+        Conferir(Catalogo.Apps.Count(a => Catalogo.Corresponde(a, "jogos gratuitos high", null)) == 0 && Catalogo.Apps.Count(a => Catalogo.Corresponde(a, "jogos gratuitos", null)) == 30, "Busca por jogos gratuitos");
+
+        string raiz = Path.Combine(Path.GetTempPath(), "slt-steam-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string outra = Path.Combine(raiz, "Outra");
+            Directory.CreateDirectory(Path.Combine(raiz, "steamapps"));
+            Directory.CreateDirectory(Path.Combine(outra, "steamapps"));
+            File.WriteAllText(Path.Combine(raiz, @"steamapps\libraryfolders.vdf"),
+                "\"libraryfolders\" { \"0\" { \"path\" \"" + raiz.Replace(@"\", @"\\") + "\" } \"1\" { \"path\"\t\t\"" + outra.Replace(@"\", @"\\") + "\" } }");
+            Conferir(JogosSteam.Bibliotecas(raiz).SequenceEqual(new[] { raiz, outra }), "Bibliotecas da Steam em outros discos, sem repetir");
+            string acf = Path.Combine(outra, @"steamapps\appmanifest_730.acf");
+            File.WriteAllText(acf, "\"AppState\" { \"appid\" \"730\" \"StateFlags\" \"1026\" }");
+            Conferir(!JogosSteam.Instalado(raiz, "730"), "Download em andamento nao e jogo instalado");
+            File.WriteAllText(acf, "\"AppState\" { \"appid\" \"730\" \"StateFlags\" \"4\" }");
+            Conferir(JogosSteam.Instalado(raiz, "730") && !JogosSteam.Instalado(raiz, "73") && !JogosSteam.Instalado(null, "730"),
+                "Jogo completo em outra biblioteca deve ser reconhecido");
+            foreach (var jogo in pelaSteam)
+                Conferir(File.ReadAllText(ClienteJogos.De(jogo).CriarAtalho(Path.Combine(raiz, "Atalhos"), jogo.Nome, jogo.Metodos[0].Alvo))
+                    .Contains("URL=steam://install/" + jogo.Metodos[0].Alvo + Environment.NewLine), "Atalho da Steam: " + jogo.Nome);
+            Conferir(Directory.GetFiles(Path.Combine(raiz, "Atalhos"), "*.url").Length == 24, "Um atalho por jogo, sem colisao de nomes");
+        }
+        finally { try { Directory.Delete(raiz, true); } catch { } }
+
+        var item = new ItemPrograma(Catalogo.Achar("cs2"));
+        item.Disco = "D";
+        Conferir(item.Disco == "C", "Disco de jogo da Steam e escolhido na propria Steam");
+        item.Dispose();
+        var e = new Estado { FazerInstalacao = true, Escolhidos = new List<string> { "cs2" } };
+        e.Apps.Add(new AppInstalado { Nome = "Counter-Strike 2", Id = "cs2", Disco = "C", Status = ClienteJogos.De(Catalogo.Achar("cs2")).Status });
+        var rel = (string)typeof(TelaFinal).GetMethod("MontarRelatorio", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { e });
+        Conferir(rel.Contains("Para terminar os jogos com atalho") && rel.Contains("Counter-Strike 2 (classificação 18 anos) — atalho") &&
+            !rel.Contains("— instalado"), "Relatorio deve dizer que falta confirmar e a idade");
+
+        var todosJogos = Catalogo.Apps.Where(a => a.Categoria == Catalogo.JOGOS_SEM_STEAM || a.Categoria == Catalogo.JOGOS_LOW ||
+            a.Categoria == Catalogo.JOGOS_MEDIUM || a.Categoria == Catalogo.JOGOS_HIGH).ToList();
+        Conferir(todosJogos.Count == 48 && Catalogo.Da(Catalogo.JOGOS_SEM_STEAM).Count == 18 &&
+            Catalogo.Da(Catalogo.JOGOS_SEM_STEAM).All(a => !a.PelaSteam && !a.Recomendado), "48 jogos, 18 populares sem Steam");
+        foreach (var a in Catalogo.Apps)
+            Conferir((ClassificacaoIndicativa.De(a) != null) == todosJogos.Contains(a), "Classificacao em todo jogo e so em jogos: " + a.Chave);
+        Conferir(todosJogos.All(a => { var i = ClassificacaoIndicativa.Idade(a); return !i.HasValue || ClassificacaoIndicativa.Faixas.Contains(i.Value); }), "Faixas da classificacao indicativa");
+        Conferir(ClassificacaoIndicativa.Idade(Catalogo.Achar("supertux")) == 0 && !ClassificacaoIndicativa.Idade(Catalogo.Achar("osu")).HasValue &&
+            ClassificacaoIndicativa.Texto(Catalogo.Achar("roblox")) == "classificação 16 anos", "Leitura da classificacao");
+        Conferir(Catalogo.Corresponde(Catalogo.Achar("roblox"), "16 anos", null), "Busca pela idade");
+        Conferir(!Catalogo.Achar("roblox").PorCliente && Catalogo.Achar("roblox").Metodos[0].NomeInstalado != null, "Roblox usa o instalador oficial, conferido no registro");
+        Conferir(todosJogos.Where(a => a.PorCliente).All(a => Catalogo.Achar(ClienteJogos.De(a).Chave).Categoria == Catalogo.JOGOS), "Todo cliente de jogos existe no catalogo");
+        Conferir(ClienteJogos.ArgumentosBlueStacks("bst.feature=1\nbst.instance.Tiramisu64.adb_port=\"5555\"\n", "a.b") ==
+            "--instance Tiramisu64 --cmd installApp --package \"a.b\" --store \"com.android.vending\"", "Instancia do BlueStacks lida da configuracao");
+        Conferir(ClienteJogos.ArgumentosBlueStacks("", "a.b").StartsWith("--cmd installApp"), "BlueStacks sem configuracao");
+
+        using (var tela = new TelaSelecao())
+        {
+            tela.Size = new Size(1000, 700);
+            var marcar = typeof(TelaSelecao).GetMethod("MarcarJogosPorIdade", BindingFlags.NonPublic | BindingFlags.Instance);
+            var lista = Campo<List<ItemPrograma>>(tela, "itens");
+            Func<string, ItemPrograma> it = k => lista.First(i => i.App.Chave == k);
+            it("tf2").DefinirSemAvisar(true); it("trackmania").DefinirSemAvisar(true); it("osu").DefinirSemAvisar(true);
+            int programas = lista.Count(i => i.Marcado && ClassificacaoIndicativa.De(i.App) == null);
+            marcar.Invoke(tela, new object[] { 10 });
+            Conferir(lista.Where(i => i.Marcado && ClassificacaoIndicativa.De(i.App) != null).All(i => ClassificacaoIndicativa.Idade(i.App) <= 10), "Nada acima da idade fica marcado");
+            Conferir(it("jetpackjoyride").Marcado && it("supertux").Marcado && !it("roblox").Marcado && !it("osu").Marcado && !it("tf2").Marcado, "Selecao de jogos ate 10 anos");
+            Conferir(it("trackmania").Marcado && lista.Count(i => i.Marcado && ClassificacaoIndicativa.De(i.App) == null) == programas, "Escolha da Steam dentro da idade e programas sao preservados");
+            marcar.Invoke(tela, new object[] { 16 });
+            Conferir(it("roblox").Marcado && it("freefire").Marcado && !it("brawlstars").Marcado, "Selecao ate 16 anos");
+        }
+    }
     static void TestarEscolhaAsset()
     {
         string json = "{\"tag_name\":\"v0.57.1\",\"prerelease\":false,\"assets\":[" +
@@ -313,6 +392,16 @@ class RegressionTests
                 form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
                 bmp.Save(Path.Combine(docs, "tela-2-catalogo.png"));
             }
+            Campo<TextBox>(tela, "buscaApps").Text = "jogos";
+            form.Size = new Size(1440, 1000);
+            Application.DoEvents();
+            Campo<Panel>(tela, "rolagem").AutoScrollPosition = new Point(0, 250);
+            Application.DoEvents();
+            using (var bmp = new Bitmap(form.Width, form.Height))
+            {
+                form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                bmp.Save(Path.Combine(docs, "tela-6-jogos.png"));
+            }
             form.Close();
         }
     }
@@ -337,8 +426,9 @@ class RegressionTests
         var porGitHub = new[] { "tracedraw:tracedraw/tracedraw:TraceDraw", "figcraft:storytold/figcraft:FigCraft", "anicraft:storytold/anicraft:AniCraft", "craftlauncher:storytold/craft-launcher:ArtCraft Launcher" };
         Conferir(porGitHub.All(p => { var x = p.Split(':'); var a = Catalogo.Achar(x[0]); return a != null && !a.Recomendado && a.Metodos.Length == 1 && a.Metodos[0].Via == Via.GitHub && a.Metodos[0].Alvo == x[1] && a.Metodos[0].NomeInstalado == x[2] && !string.IsNullOrEmpty(a.Metodos[0].Padrao); }),
             "TraceDraw e apps Craft fora do winget devem usar a release oficial do GitHub");
-        Conferir(Catalogo.Apps.Length == 115, "Catalogo deve ter 115 aplicativos");
+        Conferir(Catalogo.Apps.Length == 165, "Catalogo deve ter 165 aplicativos");
         TestarEscolhaAsset();
+        TestarJogosGratuitos();
         var js = new JavaScriptSerializer();
         var legado = js.Deserialize<Estado>("{\"Versao\":2,\"Fase\":\"updates\",\"Escolhidos\":[\"chrome\",\"acrobat\"]}");
         Conferir(legado.AvisosWindowsUpdate != null && Catalogo.Resolver(legado.Escolhidos).Count == 2,

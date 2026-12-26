@@ -195,7 +195,7 @@ namespace AutoInstall
             get { return disco; }
             set
             {
-                string normalizado = InstaladorApps.NormalizarDisco(value);
+                string normalizado = App.PorCliente ? "C" : InstaladorApps.NormalizarDisco(value);
                 if (disco == normalizado) return;
                 disco = normalizado;
                 Invalidate();
@@ -206,7 +206,7 @@ namespace AutoInstall
 
         public void DefinirDiscoSemAvisar(string valor)
         {
-            disco = InstaladorApps.NormalizarDisco(valor);
+            disco = App.PorCliente ? "C" : InstaladorApps.NormalizarDisco(valor);
             Invalidate();
         }
 
@@ -265,6 +265,33 @@ namespace AutoInstall
             if (h != null) h(this, new Point(AreaPontinhos.Left, AreaPontinhos.Bottom + 2));
         }
 
+        // Selo com a classificacao indicativa brasileira, so nos jogos.
+        bool DesenharClassificacao(Graphics g, int x, int y)
+        {
+            string c = ClassificacaoIndicativa.De(App);
+            if (c == null) return false;
+            Color fundo, texto = Color.White;
+            switch (c)
+            {
+                case "L": fundo = Color.FromArgb(0, 150, 70); break;
+                case "6": fundo = Color.FromArgb(0, 128, 140); break;
+                case "10": fundo = Color.FromArgb(0, 122, 200); break;
+                case "12": fundo = Color.FromArgb(250, 200, 20); texto = Color.Black; break;
+                case "14": fundo = Color.FromArgb(240, 125, 20); texto = Color.Black; break;
+                case "16": fundo = Color.FromArgb(215, 30, 40); break;
+                case "18": fundo = Color.Black; break;
+                default: fundo = Color.FromArgb(84, 90, 102); break;
+            }
+            var r = new Rectangle(x + 1, y, 22, 16);
+            if (!Enabled) { fundo = Color.FromArgb(40, 43, 50); texto = Tema.TextoSuave; }
+            using (var b = new SolidBrush(fundo)) g.FillRectangle(b, r);
+            using (var caneta = new Pen(c == "18" ? Color.FromArgb(200, 200, 200) : fundo))
+                g.DrawRectangle(caneta, r.X, r.Y, r.Width - 1, r.Height - 1);
+            TextRenderer.DrawText(g, c, FonteDisco, r, texto, TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            return true;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -309,7 +336,8 @@ namespace AutoInstall
             bool mostrarVia = larguraTexto >= 190 && larguraTexto - larguraVia >= 95;
             int larguraNome = mostrarVia ? larguraTexto - larguraVia - 4 : larguraTexto;
 
-            Texto(g, App.Nome, FonteNome, corNome, new Rectangle(xTexto, 5, larguraNome, 20));
+            int recuo = DesenharClassificacao(g, xTexto, 7) ? 26 : 0;
+            Texto(g, App.Nome, FonteNome, corNome, new Rectangle(xTexto + recuo, 5, larguraNome - recuo, 20));
             if (mostrarVia)
                 TextoDireita(g, App.Vias, FonteVia, corVia,
                     new Rectangle(limiteTexto - larguraVia, 6, larguraVia, 18));
@@ -331,7 +359,7 @@ namespace AutoInstall
                 g.FillRectangle(b, rDisco);
             using (var caneta = new Pen(bordaDisco))
                 g.DrawRectangle(caneta, rDisco.X, rDisco.Y, rDisco.Width - 1, rDisco.Height - 1);
-            TextRenderer.DrawText(g, disco + ":", FonteDisco, rDisco, corTxtDisco,
+            TextRenderer.DrawText(g, App.PorCliente ? "–" : disco + ":", FonteDisco, rDisco, corTxtDisco,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
             // Botao de tres pontinhos (...)

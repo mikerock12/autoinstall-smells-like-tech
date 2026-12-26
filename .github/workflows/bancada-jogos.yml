@@ -1,0 +1,29 @@
+name: Bancada - instalacao real de jogos
+on:
+  workflow_dispatch:
+    inputs:
+      chaves:
+        description: Chaves do catalogo, separadas por virgula
+        default: roblox,supertux,luanti,pokemontcglive,minecraft
+  push:
+    branches: ['feat/jogos-gratuitos-280']
+permissions:
+  contents: read
+jobs:
+  instalar:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.chaves) || '["roblox","supertux,luanti,pokemontcglive,minecraft,supertuxkart,openttd,osu","fortnite,rocketleague","subwaysurfers,fruitninja","freefire,brawlstars","lol","valorant","warframe","dota2"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: build.bat
+      - name: Instalar
+        shell: powershell
+        env:
+          CHAVES: ${{ matrix.grupo }}
+        run: ./tools/bancada-jogos.ps1 -Chaves $env:CHAVES

@@ -97,7 +97,7 @@ namespace AutoInstall
         }
     }
 
-    // Icones vetoriais proprios (28x28 e 20x20) para todos os 115 aplicativos
+    // Icones vetoriais proprios (28x28 e 20x20) para todos os aplicativos
     // do catalogo: funcionam 100% offline em maquinas recem-formatadas, com
     // cache em memoria e anti-aliasing GDI+.
     public static class IconesApps
@@ -608,10 +608,70 @@ namespace AutoInstall
                     FundoTile(g, Cor(126, 46, 186), Cor(86, 26, 138));
                     Texto(g, "GOG", 6.2f, true, Color.White, new RectangleF(1, 5, 26, 18));
                     return;
+                case "googleplaygames":
+                    FundoTile(g, Cor(250, 252, 254), Cor(214, 222, 230));
+                    Poligono(g, Cor(40, 150, 90), 9, 6, 22, 14, 9, 22);
+                    Circulo(g, Color.White, 13, 14, 2.4f);
+                    return;
+                case "bluestacks":
+                    FundoTile(g, Cor(36, 92, 200), Cor(18, 40, 110));
+                    Poligono(g, Cor(120, 210, 120), 14, 5, 23, 10, 14, 15, 5, 10);
+                    Poligono(g, Cor(250, 200, 70), 5, 14, 14, 19, 23, 14, 14, 24);
+                    return;
                 case "playnite":
                     FundoTile(g, Cor(236, 98, 42), Cor(178, 56, 24));
                     Poligono(g, Color.White, 10, 7, 21, 14, 10, 21);
                     return;
+
+                // ---- Jogos gratuitos: ladrilhos proprios com a sigla (sem logotipos) ----
+                case "roblox": Jogo(g, "RBX", Cor(120, 126, 138), Cor(44, 48, 58)); return;
+                case "freefire": Jogo(g, "FF", Cor(255, 150, 30), Cor(150, 40, 20)); return;
+                case "minecraft": Jogo(g, "MC", Cor(110, 170, 70), Cor(92, 64, 40)); return;
+                case "fortnite": Jogo(g, "FN", Cor(120, 90, 230), Cor(40, 110, 220)); return;
+                case "fallguys": Jogo(g, "FG", Cor(255, 120, 190), Cor(90, 150, 240)); return;
+                case "rocketleague": Jogo(g, "RL", Cor(40, 130, 230), Cor(16, 44, 110)); return;
+                case "subwaysurfers": Jogo(g, "SUB", Cor(250, 180, 30), Cor(30, 120, 190)); return;
+                case "talkingtom2": Jogo(g, "TOM", Cor(150, 156, 170), Cor(80, 160, 90)); return;
+                case "hillclimb": Jogo(g, "HCR", Cor(220, 60, 50), Cor(90, 130, 50)); return;
+                case "clashroyale": Jogo(g, "CR", Cor(60, 120, 230), Cor(130, 40, 60)); return;
+                case "clashofclans": Jogo(g, "CoC", Cor(240, 180, 60), Cor(120, 70, 30)); return;
+                case "brawlstars": Jogo(g, "BS", Cor(250, 200, 40), Cor(190, 40, 120)); return;
+                case "cookierun": Jogo(g, "CK", Cor(210, 140, 80), Cor(130, 70, 40)); return;
+                case "fruitninja": Jogo(g, "FJ", Cor(230, 60, 60), Cor(90, 160, 50)); return;
+                case "jetpackjoyride": Jogo(g, "JJ", Cor(240, 150, 50), Cor(90, 90, 110)); return;
+                case "pokemontcglive": Jogo(g, "TCG", Cor(60, 110, 210), Cor(210, 170, 40)); return;
+                case "supertux": Jogo(g, "STX", Cor(70, 150, 220), Cor(30, 60, 110)); return;
+                case "luanti": Jogo(g, "LU", Cor(80, 170, 110), Cor(50, 90, 130)); return;
+                case "lol": Jogo(g, "LoL", Cor(196, 152, 62), Cor(20, 52, 78)); return;
+                case "valorant": Jogo(g, "VAL", Cor(255, 82, 92), Cor(150, 24, 42)); return;
+                case "dota2": Jogo(g, "D2", Cor(196, 58, 38), Cor(92, 20, 16)); return;
+                case "tf2": Jogo(g, "TF2", Cor(206, 112, 46), Cor(122, 58, 24)); return;
+                case "brawlhalla": Jogo(g, "BH", Cor(66, 140, 230), Cor(28, 66, 150)); return;
+                case "stumbleguys": Jogo(g, "SG", Cor(255, 190, 48), Cor(232, 112, 24)); return;
+                case "albion": Jogo(g, "AO", Cor(168, 116, 62), Cor(86, 52, 26)); return;
+                case "osu": Jogo(g, "osu", Cor(255, 120, 184), Cor(206, 56, 132)); return;
+                case "supertuxkart": Jogo(g, "STK", Cor(70, 170, 92), Cor(26, 104, 58)); return;
+                case "openttd": Jogo(g, "TTD", Cor(92, 130, 168), Cor(44, 72, 104)); return;
+                case "cs2": Jogo(g, "CS2", Cor(240, 170, 52), Cor(52, 60, 82)); return;
+                case "apex": Jogo(g, "APX", Cor(218, 54, 44), Cor(112, 18, 18)); return;
+                case "overwatch": Jogo(g, "OW", Cor(250, 156, 40), Cor(72, 78, 92)); return;
+                case "warframe": Jogo(g, "WF", Cor(84, 152, 176), Cor(24, 52, 72)); return;
+                case "warthunder": Jogo(g, "WT", Cor(182, 46, 40), Cor(58, 60, 56)); return;
+                case "pubg": Jogo(g, "PUB", Cor(242, 170, 30), Cor(142, 84, 12)); return;
+                case "warzone": Jogo(g, "WZ", Cor(108, 150, 84), Cor(34, 48, 34)); return;
+                case "deltaforce": Jogo(g, "DF", Cor(42, 190, 140), Cor(14, 70, 62)); return;
+                case "pathofexile": Jogo(g, "PoE", Cor(142, 96, 52), Cor(42, 28, 20)); return;
+                case "trackmania": Jogo(g, "TM", Cor(30, 190, 120), Cor(16, 92, 168)); return;
+                case "marvelrivals": Jogo(g, "MR", Cor(250, 204, 40), Cor(190, 36, 48)); return;
+                case "thefinals": Jogo(g, "TF", Cor(238, 40, 72), Cor(118, 12, 48)); return;
+                case "haloinfinite": Jogo(g, "HI", Cor(92, 168, 120), Cor(26, 66, 92)); return;
+                case "firstdescendant": Jogo(g, "TFD", Cor(82, 120, 220), Cor(30, 30, 92)); return;
+                case "wutheringwaves": Jogo(g, "WW", Cor(120, 132, 150), Cor(28, 34, 46)); return;
+                case "infinitynikki": Jogo(g, "IN", Cor(246, 160, 206), Cor(156, 92, 190)); return;
+                case "wherewindsmeet": Jogo(g, "WWM", Cor(190, 164, 110), Cor(56, 72, 66)); return;
+                case "skate": Jogo(g, "sk8", Cor(70, 200, 226), Cor(24, 96, 150)); return;
+                case "lostark": Jogo(g, "LA", Cor(90, 150, 214), Cor(120, 84, 34)); return;
+                case "throneandliberty": Jogo(g, "T&L", Cor(150, 120, 214), Cor(58, 36, 112)); return;
 
                 // ---- Seguranca ----
                 case "malwarebytes":
@@ -956,6 +1016,16 @@ namespace AutoInstall
                 g.DrawArc(pen, 6.5f, 6.5f, 15, 15, 150, 250);
             }
             Circulo(g, Cor(30, 136, 229), 15.5f, 15.5f, 3.4f);
+        }
+
+        static void Jogo(Graphics g, string sigla, Color topo, Color baseCor)
+        {
+            FundoTile(g, topo, baseCor);
+            // Controle estilizado na base identifica a familia de jogos.
+            Retangulo(g, Color.FromArgb(150, 0, 0, 0), 7, 18.5f, 14, 5, 2.5f);
+            Circulo(g, Color.White, 10.5f, 21, 1.1f);
+            Circulo(g, Color.White, 17.5f, 21, 1.1f);
+            Texto(g, sigla, sigla.Length > 2 ? 7f : 8.5f, true, Color.White, new RectangleF(0, 3, 28, 16));
         }
 
         static Color Cor(int r, int g, int b) { return Color.FromArgb(255, r, g, b); }
