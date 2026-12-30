@@ -22,6 +22,25 @@ namespace AutoInstall
     // oficial do fabricante). Elas sao tentadas uma a uma ate a maquina provar
     // que o programa esta la — quem decide se instalou e o sistema, nunca o
     // codigo de saida do instalador.
+    public class ProgressoPacote
+    {
+        public int PercentualGeral;
+        public int IndiceItem;
+        public int TotalItens;
+        public string NomeItem;
+        public string Subtitulo;
+        public string FaseItem;
+        public int PercentualItem;
+        public long BytesBaixados;
+        public long BytesTotal;
+        public double VelocidadeBytesPorSeg;
+        public int PingMs;
+        public TimeSpan DecorridoItem;
+        public TimeSpan TempoSemMudanca;
+        public TimeSpan? TempoRestanteItem;
+        public TimeSpan? TempoRestanteGeral;
+    }
+
     public class InstaladorApps
     {
         const string ARGS_COMUNS =
@@ -31,9 +50,11 @@ namespace AutoInstall
         const int COD_SEM_ATUALIZACAO = unchecked((int)0x8A15002B);
         // 0x8A150011: o hash do instalador nao confere com o do manifesto.
         const int COD_HASH = unchecked((int)0x8A150011);
+        const int COD_TEMPO_ESGOTADO = -2;
 
         string winget;
         bool hashLiberado;
+        readonly MedidorPing ping = new MedidorPing();
 
         // ------------------------------------------------------------------
         // winget: localizar e, se preciso, instalar (comum logo apos formatar)
@@ -179,10 +200,17 @@ namespace AutoInstall
             if (winget != null)
             {
                 Prog(progresso, 48, "Conferindo a versão do winget...");
-                var r = Executor.Rodar(winget,
+                var r = Executor.RodarComVigilia(winget,
                     "upgrade --id Microsoft.AppInstaller -e --silent" + ARGS_COMUNS,
-                    Encoding.UTF8, null);
+                    Encoding.UTF8, null, controle,
+                    TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(10),
+                    delegate(TimeSpan dec, TimeSpan sem)
+                    {
+                        Prog(progresso, 48, "Conferindo a versão do winget... (" +
+                            EstimadorProgresso.FormatarRelogio(dec) + ")");
+                    });
                 if (r.Codigo == 0) log("winget: pacote do App Installer atualizado.");
+                else if (r.Expirou) log("winget: verificação do App Installer atingiu o tempo limite; seguindo.");
             }
 
             // 3) Reencontra o winget: o pacote acabou de ser trocado por
@@ -227,7 +255,7 @@ namespace AutoInstall
 
             // 5) O indice de manifestos - o item 3 da explicacao la em cima.
             Prog(progresso, 82, "Baixando os catálogos de pacotes mais recentes...");
-            AtualizarFontes(estado, log);
+            AtualizarFontes(estado, log, progresso, controle);
 
             estado.Salvar();
             Prog(progresso, 100, "Instaladores prontos.");
@@ -293,14 +321,20 @@ namespace AutoInstall
             }
         }
 
-        void AtualizarFontes(Estado estado, Action<string> log)
+        void AtualizarFontes(Estado estado, Action<string> log, Action<int, string> progresso,
+            ControleExecucao controle)
         {
             log("Atualizando os catálogos de pacotes (winget e Microsoft Store)...");
-            var r = Executor.Rodar(winget, "source update --disable-interactivity",
+            var r = Executor.RodarComVigilia(winget, "source update --disable-interactivity",
                 Encoding.UTF8, delegate(string l)
                 {
                     string t = l.Trim();
                     if (t.Length > 0) log("    " + t);
+                }, controle, TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(8),
+                delegate(TimeSpan dec, TimeSpan sem)
+                {
+                    Prog(progresso, 85, "Atualizando catálogos de pacotes... (" +
+                        EstimadorProgresso.FormatarRelogio(dec) + ")");
                 });
             if (r.Ok)
             {
@@ -312,9 +346,17 @@ namespace AutoInstall
             // Indice corrompido: reconstroi as fontes padrao do zero. So neste
             // caso, porque o reset apaga tambem qualquer fonte que o tecnico
             // tenha acrescentado a mao na maquina.
-            log(string.Format("Falha ao atualizar os catálogos (0x{0:X8}); reconstruindo as fontes...", r.Codigo));
-            Executor.Rodar(winget, "source reset --force --disable-interactivity", Encoding.UTF8, null);
-            var r2 = Executor.Rodar(winget, "source update --disable-interactivity", Encoding.UTF8, null);
+            log(string.Format("Falha ao atualizar os catálogos ({0}); reconstruindo as fontes...",
+                r.Expirou ? "tempo limite" : string.Format("0x{0:X8}", r.Codigo)));
+            Executor.RodarComVigilia(winget, "source reset --force --disable-interactivity",
+                Encoding.UTF8, null, controle, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(4), null);
+            var r2 = Executor.RodarComVigilia(winget, "source update --disable-interactivity",
+                Encoding.UTF8, null, controle, TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(8),
+                delegate(TimeSpan dec, TimeSpan sem)
+                {
+                    Prog(progresso, 92, "Reconstruindo catálogos de pacotes... (" +
+                        EstimadorProgresso.FormatarRelogio(dec) + ")");
+                });
             if (r2.Ok)
             {
                 log("Fontes reconstruídas e catálogos atualizados.");
@@ -614,11 +656,29 @@ namespace AutoInstall
         {
             usouPadrao = false;
             string argLocal = string.IsNullOrEmpty(pastaDestino) ? "" : " --location \"" + pastaDestino + "\"";
-            var parse = new ParseWinget(log, progresso, alvo.Nome);
-            var r = Executor.Rodar(winget,
-                "install --id " + m.Alvo + " -e --silent" + argLocal + ARGS_COMUNS + extras,
-                Encoding.UTF8, parse.Linha);
-            motivo = parse.UltimaMensagem;
+            string args = "install --id " + m.Alvo + " -e --silent" + argLocal + ARGS_COMUNS + extras;
+
+            ResultadoExec r = null;
+            ParseWinget parse = null;
+            for (int tentativa = 1; tentativa <= 2; tentativa++)
+            {
+                parse = new ParseWinget(log, progresso, alvo.Nome);
+                r = Executor.RodarComVigilia(winget, args, Encoding.UTF8, parse.Linha, null,
+                    TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(20),
+                    delegate(TimeSpan dec, TimeSpan sem)
+                    {
+                        if (progresso != null)
+                            progresso(parse.UltimoPercentual, parse.FormatarDetalhe(dec, sem));
+                    });
+                if (!r.Expirou) break;
+                if (tentativa < 2)
+                {
+                    log(alvo.Nome + ": winget ficou sem avanço; encerrando processo travado e tentando novamente (2/2)...");
+                    Thread.Sleep(5000);
+                }
+            }
+
+            motivo = r.Expirou ? "tempo limite sem avanço no winget" : parse.UltimaMensagem;
             jaEstava = SemAtualizacao(r);
             if (r.Codigo == 0 || jaEstava) return;
 
@@ -663,11 +723,28 @@ namespace AutoInstall
         {
             usouPadrao = false;
             string argLocal = string.IsNullOrEmpty(pastaDestino) ? "" : " --location \"" + pastaDestino + "\"";
-            var parse = new ParseWinget(log, progresso, alvo.Nome);
-            var r = Executor.Rodar(winget,
-                "install --id " + m.Alvo + " -e --source msstore" + argLocal + ARGS_COMUNS,
-                Encoding.UTF8, parse.Linha);
-            motivo = parse.UltimaMensagem;
+            string args = "install --id " + m.Alvo + " -e --source msstore" + argLocal + ARGS_COMUNS;
+
+            ResultadoExec r = null;
+            ParseWinget parse = null;
+            for (int tentativa = 1; tentativa <= 2; tentativa++)
+            {
+                parse = new ParseWinget(log, progresso, alvo.Nome);
+                r = Executor.RodarComVigilia(winget, args, Encoding.UTF8, parse.Linha, null,
+                    TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(20),
+                    delegate(TimeSpan dec, TimeSpan sem)
+                    {
+                        if (progresso != null)
+                            progresso(parse.UltimoPercentual, parse.FormatarDetalhe(dec, sem));
+                    });
+                if (!r.Expirou) break;
+                if (tentativa < 2)
+                {
+                    log(alvo.Nome + ": Microsoft Store sem avanço; tentando novamente (2/2)...");
+                    Thread.Sleep(5000);
+                }
+            }
+            motivo = r.Expirou ? "tempo limite sem avanço na Microsoft Store" : parse.UltimaMensagem;
             jaEstava = SemAtualizacao(r);
             if (r.Codigo == 0 || jaEstava) return;
 
@@ -675,10 +752,16 @@ namespace AutoInstall
             {
                 log(alvo.Nome + ": pacote da Microsoft Store segue o volume padrão do Windows — tentando sem caminho personalizado...");
                 var parse2 = new ParseWinget(log, progresso, alvo.Nome);
-                var r2 = Executor.Rodar(winget,
+                var r2 = Executor.RodarComVigilia(winget,
                     "install --id " + m.Alvo + " -e --source msstore" + ARGS_COMUNS,
-                    Encoding.UTF8, parse2.Linha);
-                motivo = parse2.UltimaMensagem;
+                    Encoding.UTF8, parse2.Linha, null,
+                    TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(20),
+                    delegate(TimeSpan dec, TimeSpan sem)
+                    {
+                        if (progresso != null)
+                            progresso(parse2.UltimoPercentual, parse2.FormatarDetalhe(dec, sem));
+                    });
+                motivo = r2.Expirou ? "tempo limite sem avanço na Microsoft Store" : parse2.UltimaMensagem;
                 jaEstava = SemAtualizacao(r2);
                 usouPadrao = true;
                 if (r2.Codigo != 0 && !jaEstava)
@@ -698,6 +781,12 @@ namespace AutoInstall
         {
             log(alvo.Nome + ": rodando o script oficial de instalação no PowerShell...");
             var r = RodarPowerShell(m.Alvo, log);
+            if (r.Expirou)
+            {
+                motivo = "script oficial sem avanço (tempo limite)";
+                log(alvo.Nome + ": " + motivo + ".");
+                return;
+            }
             motivo = r.Codigo == 0 ? null : "o script terminou com código " + r.Codigo;
             if (r.Codigo != 0)
                 log(string.Format("{0}: o script terminou com código {1}.", alvo.Nome, r.Codigo));
@@ -717,14 +806,15 @@ namespace AutoInstall
                     new UTF8Encoding(true));
                 string ps = Path.Combine(Environment.SystemDirectory,
                     @"WindowsPowerShell\v1.0\powershell.exe");
-                return Executor.Rodar(ps,
+                return Executor.RodarComVigilia(ps,
                     "-NoProfile -ExecutionPolicy Bypass -File \"" + arquivo + "\"",
                     Encoding.UTF8,
                     log == null ? null : (Action<string>)delegate(string l)
                     {
                         string t = l.Trim();
                         if (t.Length > 0) log("    " + t);
-                    });
+                    },
+                    null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(20), null);
             }
             finally
             {
@@ -746,31 +836,8 @@ namespace AutoInstall
                 arquivo = Path.Combine(Path.GetTempPath(),
                     "slt-" + alvo.Chave + Extensao(m.Alvo));
 
-                Exception falhaDownload = null;
-                using (var wc = new WebClient())
-                using (var pronto = new ManualResetEvent(false))
+                if (!BaixarComPersistencia(alvo.Nome, "site oficial", m.Alvo, arquivo, false, log, progresso, out motivo))
                 {
-                    wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
-                    {
-                        if (progresso != null)
-                            progresso(e.ProgressPercentage,
-                                string.Format("{0}: baixando do site oficial — {1}%",
-                                    alvo.Nome, e.ProgressPercentage));
-                    };
-                    wc.DownloadFileCompleted += delegate(object s, AsyncCompletedEventArgs e)
-                    {
-                        falhaDownload = e.Error;
-                        pronto.Set();
-                    };
-                    wc.DownloadFileAsync(new Uri(m.Alvo), arquivo);
-                    pronto.WaitOne();
-                }
-
-                // Sem esta conferencia, um download que falhou (404, queda de
-                // rede) seguiria para o msiexec com um arquivo invalido.
-                if (falhaDownload != null)
-                {
-                    motivo = "falha no download do instalador oficial (" + falhaDownload.Message + ")";
                     log(alvo.Nome + ": " + motivo);
                     return;
                 }
@@ -781,9 +848,9 @@ namespace AutoInstall
                     log(alvo.Nome + ": " + motivo);
                     return;
                 }
-                log(string.Format("{0}: baixado ({1:N0} MB).", alvo.Nome, tamanho / 1048576));
+                log(string.Format("{0}: baixado ({1}).", alvo.Nome, EstimadorProgresso.FormatarBytes(tamanho)));
                 if (progresso != null)
-                    progresso(100, alvo.Nome + ": instalando em silêncio...");
+                    progresso(90, alvo.Nome + ": instalando em silêncio...");
 
                 ResultadoExec r;
                 string extOficial = Extensao(m.Alvo);
@@ -791,18 +858,37 @@ namespace AutoInstall
                 if (extOficial.Equals(".msi", StringComparison.OrdinalIgnoreCase))
                 {
                     log(alvo.Nome + ": instalando pelo MSI oficial, em silêncio...");
-                    r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
-                        (string.IsNullOrEmpty(argsFinais) ? "" : " " + argsFinais));
+                    r = Executor.RodarComVigilia("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
+                        (string.IsNullOrEmpty(argsFinais) ? "" : " " + argsFinais),
+                        null, null, null, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(15),
+                        delegate(TimeSpan dec, TimeSpan sem)
+                        {
+                            if (progresso != null)
+                                progresso(95, string.Format("{0}: instalando MSI em silêncio ({1})...",
+                                    alvo.Nome, EstimadorProgresso.FormatarRelogio(dec)));
+                        });
                 }
                 else
                 {
                     log(alvo.Nome + ": executando o instalador oficial em silêncio...");
                     r = m.NomeInstalado == null
-                        ? Executor.Rodar(arquivo, argsFinais)
+                        ? Executor.RodarComVigilia(arquivo, argsFinais, null, null, null,
+                            TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(15),
+                            delegate(TimeSpan dec, TimeSpan sem)
+                            {
+                                if (progresso != null)
+                                    progresso(95, string.Format("{0}: instalando em silêncio ({1})...",
+                                        alvo.Nome, EstimadorProgresso.FormatarRelogio(dec)));
+                            })
                         : RodarAteRegistrar(arquivo, argsFinais, m.NomeInstalado, log);
                 }
                 // 3010 = instalou, pede reinicializacao depois
-                if (r.Codigo == 0 || r.Codigo == 3010)
+                if (r.Expirou)
+                {
+                    motivo = "o instalador oficial atingiu o tempo limite";
+                    log(alvo.Nome + ": " + motivo + ".");
+                }
+                else if (r.Codigo == 0 || r.Codigo == 3010)
                     log(alvo.Nome + ": instalador oficial concluído.");
                 else
                 {
@@ -905,7 +991,7 @@ namespace AutoInstall
 
                 string ext = Path.GetExtension(asset.Nome).ToLowerInvariant();
                 arquivo = Path.Combine(Path.GetTempPath(), "slt-" + alvo.Chave + ext);
-                if (!Baixar(alvo, asset.Url, arquivo, progresso, out motivo))
+                if (!BaixarComPersistencia(alvo.Nome, "GitHub", asset.Url, arquivo, true, log, progresso, out motivo))
                 {
                     log(alvo.Nome + ": " + motivo);
                     return;
@@ -918,16 +1004,35 @@ namespace AutoInstall
                     return;
                 }
                 log(alvo.Nome + ": SHA-256 conferido com o publicado no GitHub.");
-                if (progresso != null) progresso(100, alvo.Nome + ": instalando em silêncio...");
+                if (progresso != null) progresso(90, alvo.Nome + ": instalando em silêncio...");
 
                 ResultadoExec r;
                 string argsGh = ArgumentosInstaladorComDisco(ext, m.Args, pastaDestino);
                 if (ext == ".msi")
-                    r = Executor.Rodar("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
-                        (string.IsNullOrEmpty(argsGh) ? "" : " " + argsGh));
+                    r = Executor.RodarComVigilia("msiexec.exe", "/i \"" + arquivo + "\" /qn /norestart" +
+                        (string.IsNullOrEmpty(argsGh) ? "" : " " + argsGh),
+                        null, null, null, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(15),
+                        delegate(TimeSpan dec, TimeSpan sem)
+                        {
+                            if (progresso != null)
+                                progresso(95, string.Format("{0}: instalando MSI ({1})...",
+                                    alvo.Nome, EstimadorProgresso.FormatarRelogio(dec)));
+                        });
                 else
-                    r = Executor.Rodar(arquivo, argsGh);
-                if (r.Codigo == 0 || r.Codigo == 3010)
+                    r = Executor.RodarComVigilia(arquivo, argsGh, null, null, null,
+                        TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(15),
+                        delegate(TimeSpan dec, TimeSpan sem)
+                        {
+                            if (progresso != null)
+                                progresso(95, string.Format("{0}: instalando em silêncio ({1})...",
+                                    alvo.Nome, EstimadorProgresso.FormatarRelogio(dec)));
+                        });
+                if (r.Expirou)
+                {
+                    motivo = "o instalador da release atingiu o tempo limite";
+                    log(alvo.Nome + ": " + motivo + ".");
+                }
+                else if (r.Codigo == 0 || r.Codigo == 3010)
                     log(alvo.Nome + ": instalador da release concluído.");
                 else
                 {
@@ -947,35 +1052,105 @@ namespace AutoInstall
             }
         }
 
-        static bool Baixar(AppCatalogo alvo, string url, string arquivo,
-            Action<int, string> progresso, out string motivo)
+        // Baixa com velocidade em tempo real, ETA e watchdog de inatividade
+        // (90s sem receber bytes -> cancela e tenta novamente, ate 3 tentativas).
+        static bool BaixarComPersistencia(string nome, string origem, string url, string arquivo,
+            bool headerGitHub, Action<string> log, Action<int, string> progresso, out string motivo)
         {
             motivo = null;
-            Exception falha = null;
-            using (var wc = new WebClient())
-            using (var pronto = new ManualResetEvent(false))
+            for (int tentativa = 1; tentativa <= 3; tentativa++)
             {
-                wc.Headers[HttpRequestHeader.UserAgent] = "AutoInstall-SLT";
-                wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
+                Exception falha = null;
+                bool travou = false;
+                var est = new EstimadorProgresso();
+                var sw = Stopwatch.StartNew();
+                long ultimoBytes = 0;
+                long totalBytes = 0;
+                int ultimoPct = 0;
+                DateTime ultimoAvanco = DateTime.UtcNow;
+                object travaDados = new object();
+
+                using (var wc = new WebClient())
+                using (var pronto = new ManualResetEvent(false))
                 {
-                    if (progresso != null)
-                        progresso(e.ProgressPercentage, string.Format("{0}: baixando do GitHub — {1}%",
-                            alvo.Nome, e.ProgressPercentage));
-                };
-                wc.DownloadFileCompleted += delegate(object s, AsyncCompletedEventArgs e)
+                    if (headerGitHub) wc.Headers[HttpRequestHeader.UserAgent] = "AutoInstall-SLT";
+                    wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
+                    {
+                        lock (travaDados)
+                        {
+                            if (e.BytesReceived > ultimoBytes)
+                            {
+                                ultimoBytes = e.BytesReceived;
+                                ultimoAvanco = DateTime.UtcNow;
+                            }
+                            if (e.TotalBytesToReceive > 0) totalBytes = e.TotalBytesToReceive;
+                            ultimoPct = e.ProgressPercentage;
+                            est.RegistrarBytes(ultimoBytes, totalBytes, sw.Elapsed);
+                        }
+                    };
+                    wc.DownloadFileCompleted += delegate(object s, AsyncCompletedEventArgs e)
+                    {
+                        falha = e.Error;
+                        pronto.Set();
+                    };
+                    wc.DownloadFileAsync(new Uri(url), arquivo);
+
+                    while (!pronto.WaitOne(700))
+                    {
+                        TimeSpan semAvanco;
+                        long bb, bt;
+                        int pct;
+                        double vel;
+                        TimeSpan? eta;
+                        lock (travaDados)
+                        {
+                            semAvanco = DateTime.UtcNow - ultimoAvanco;
+                            bb = ultimoBytes;
+                            bt = totalBytes;
+                            pct = ultimoPct;
+                            est.RegistrarBytes(bb, bt, sw.Elapsed);
+                            vel = est.VelocidadeBytesPorSeg;
+                            eta = est.TempoRestante(sw.Elapsed);
+                        }
+
+                        if (progresso != null)
+                        {
+                            string velTxt = EstimadorProgresso.FormatarVelocidade(vel);
+                            string bytesTxt = bt > 0
+                                ? EstimadorProgresso.FormatarBytes(bb) + " / " + EstimadorProgresso.FormatarBytes(bt)
+                                : EstimadorProgresso.FormatarBytes(bb);
+                            string det = string.Format("{0}: baixando ({1}) — {2}% · {3}{4} · {5}",
+                                nome, origem, pct, bytesTxt,
+                                velTxt.Length > 0 ? " · " + velTxt : "",
+                                EstimadorProgresso.FormatarEta(eta, semAvanco));
+                            // Reserva 0..85% para download e 85..100% para instalacao
+                            progresso(Math.Min(85, pct * 85 / 100), det);
+                        }
+
+                        if (semAvanco.TotalSeconds >= 90.0)
+                        {
+                            travou = true;
+                            try { wc.CancelAsync(); } catch { }
+                            pronto.WaitOne(5000);
+                            break;
+                        }
+                    }
+                }
+
+                if (!travou && falha == null) return true;
+
+                motivo = travou
+                    ? "download parou de avançar por 90s"
+                    : "falha no download (" + falha.Message + ")";
+                if (tentativa < 3)
                 {
-                    falha = e.Error;
-                    pronto.Set();
-                };
-                wc.DownloadFileAsync(new Uri(url), arquivo);
-                pronto.WaitOne();
+                    if (log != null)
+                        log(string.Format("{0}: {1}; tentando novamente ({2}/3) em 5 segundos...",
+                            nome, motivo, tentativa + 1));
+                    Thread.Sleep(5000);
+                }
             }
-            if (falha != null)
-            {
-                motivo = "falha no download (" + falha.Message + ")";
-                return false;
-            }
-            return true;
+            return false;
         }
 
         public static string Sha256Arquivo(string arquivo)
@@ -1121,9 +1296,9 @@ namespace AutoInstall
         public string ObterVersao(string id)
         {
             if (winget == null || string.IsNullOrEmpty(id)) return null;
-            var r = Executor.Rodar(winget,
+            var r = Executor.RodarComVigilia(winget,
                 "list --id " + id + " -e --accept-source-agreements --disable-interactivity",
-                Encoding.UTF8, null);
+                Encoding.UTF8, null, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3), null);
             if (r.Saida == null) return null;
 
             string[] linhas = r.Saida.Replace("\r", "\n").Split('\n');
@@ -1152,21 +1327,16 @@ namespace AutoInstall
         // Atualizacao geral dos programas de desktop
         // ------------------------------------------------------------------
 
-        // Le a lista de pendencias e atualiza pacote a pacote, pelo id exato e
-        // pela origem. Comparado ao antigo "upgrade --all" em ate 5 passadas:
-        //   - pacotes que exigem segmentacao explicita (Android Studio e afins)
-        //     sao pulados pelo --all e prendiam o laco ate o limite; aqui saem
-        //     pedidos pelo id;
-        //   - pacotes de versao desconhecida eram reinstalados a cada passada,
-        //     porque o winget nunca consegue provar que atualizaram; aqui sao
-        //     tentados uma vez e aparecem no relatorio como nao verificaveis;
-        //   - cada pacote tem o seu resultado no relatorio, com o codigo do
-        //     winget, e falhas de rede ou de programa aberto sao repetidas uma
-        //     vez depois de uma espera.
-        // Se a tabela nao puder ser lida com seguranca (idioma inesperado, id
-        // truncado, total que nao bate), cai no "upgrade --all" uma unica vez.
-        // Os apps UWP da Loja sao cobertos pela etapa da LojaMicrosoft.
         public void AtualizarTudo(Estado estado, Action<string> log, Action<int> progresso,
+            ControleExecucao controle)
+        {
+            AtualizarTudo(estado, log, progresso == null
+                ? null
+                : (Action<ProgressoPacote>)delegate(ProgressoPacote p) { progresso(p.PercentualGeral); },
+                controle);
+        }
+
+        public void AtualizarTudo(Estado estado, Action<string> log, Action<ProgressoPacote> progressoDetalhado,
             ControleExecucao controle)
         {
             if (winget == null) return;
@@ -1176,6 +1346,7 @@ namespace AutoInstall
             bool usouLote = false;
             bool informouPins = false;
             ListaPendentes lista = null;
+            ping.AtualizarSeNecessario();
 
             // Rodada 1 atualiza o que estava pendente; a 2 pega o que apareceu
             // depois (dependencias, App Installer); a ultima leitura e a final.
@@ -1184,7 +1355,7 @@ namespace AutoInstall
                 if (controle != null && !controle.Prosseguir()) return;
                 log(rodada == 1 ? "Levantando as atualizações pendentes (winget)..."
                     : "Conferindo se restou alguma atualização...");
-                lista = ListarPendentes(controle);
+                lista = ListarPendentes(controle, progressoDetalhado);
                 if (lista.Fixados > 0 && !informouPins)
                 {
                     informouPins = true;
@@ -1201,7 +1372,7 @@ namespace AutoInstall
                     usouLote = true;
                     log(string.Format("Não consegui ler a lista com segurança ({0}); usando o " +
                         "modo em lote do winget uma vez.", AtualizacaoWinget.Hex(lista.Codigo)));
-                    AtualizarEmLote(estado, log, progresso);
+                    AtualizarEmLote(estado, log, progressoDetalhado, controle);
                     continue;
                 }
 
@@ -1216,27 +1387,45 @@ namespace AutoInstall
                 if (fila.Count == 0) break;
                 log(string.Format("{0} pacote(s) para atualizar.", fila.Count));
 
+                var estFila = new EstimadorFila(fila.Count);
                 for (int i = 0; i < fila.Count; i++)
                 {
                     if (controle != null && !controle.Prosseguir()) return;
                     var p = fila[i];
                     int indice = i;
                     int total = fila.Count;
-                    int cod = AtualizarUm(p, log, delegate(int pct)
-                    {
-                        if (progresso != null) progresso((indice * 100 + pct) / total);
-                    }, controle);
+                    var swPacote = Stopwatch.StartNew();
+
+                    int cod = AtualizarUm(p, indice + 1, total, estFila, log, progressoDetalhado, controle);
+                    swPacote.Stop();
+                    estFila.RegistrarConcluido(swPacote.Elapsed);
+
                     tratados[p.Chave] = cod;
                     nomes[p.Chave] = p.Nome;
+                    string situacao = cod == COD_TEMPO_ESGOTADO
+                        ? "tempo limite sem avanço (pulado após nova tentativa)"
+                        : AtualizacaoWinget.Situacao(cod);
                     string linha = string.Format("{0} ({1}): {2}{3}", p.Nome, p.Id,
-                        AtualizacaoWinget.Situacao(cod),
+                        situacao,
                         cod == 0 ? string.Format(" — {0} → {1}", p.Versao, p.Disponivel)
                                  : " [" + AtualizacaoWinget.Hex(cod) + "]");
                     log(linha);
                     estado.Upgrades.Add(linha);
                     estado.Salvar();
                 }
-                if (progresso != null) progresso(100);
+                if (progressoDetalhado != null)
+                {
+                    progressoDetalhado(new ProgressoPacote
+                    {
+                        PercentualGeral = 100,
+                        IndiceItem = fila.Count,
+                        TotalItens = fila.Count,
+                        NomeItem = "Programas (winget)",
+                        FaseItem = "Concluído",
+                        PercentualItem = 100,
+                        PingMs = ping.UltimoMs
+                    });
+                }
             }
 
             ResumirFinal(estado, log, lista, tratados);
@@ -1281,61 +1470,115 @@ namespace AutoInstall
             estado.Salvar();
         }
 
-        ListaPendentes ListarPendentes(ControleExecucao controle)
+        ListaPendentes ListarPendentes(ControleExecucao controle, Action<ProgressoPacote> progressoDetalhado)
         {
-            var r = Executor.Rodar(winget,
+            var r = Executor.RodarComVigilia(winget,
                 "list --upgrade-available --include-unknown --accept-source-agreements --disable-interactivity",
-                Encoding.UTF8, null, controle);
+                Encoding.UTF8, null, controle,
+                TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(8),
+                delegate(TimeSpan dec, TimeSpan sem)
+                {
+                    ping.AtualizarSeNecessario();
+                    if (progressoDetalhado != null)
+                        progressoDetalhado(new ProgressoPacote
+                        {
+                            PercentualGeral = 0,
+                            IndiceItem = 0,
+                            TotalItens = 0,
+                            NomeItem = "Catálogo winget",
+                            FaseItem = "Consultando atualizações disponíveis",
+                            PercentualItem = 0,
+                            PingMs = ping.UltimoMs,
+                            DecorridoItem = dec,
+                            TempoSemMudanca = sem
+                        });
+                });
             return AtualizacaoWinget.Interpretar(r.Saida, r.Codigo);
         }
 
         // Uma tentativa por pacote, mais uma repeticao quando o motivo costuma
-        // passar sozinho (rede, programa aberto, hash de manifesto velho, ou
-        // versao instalada que o winget so aceita com --include-unknown).
-        int AtualizarUm(PacotePendente p, Action<string> log, Action<int> progresso,
-            ControleExecucao controle)
+        // passar sozinho (rede, programa aberto, hash de manifesto velho, travamento
+        // sem avanco, ou versao instalada que o winget so aceita com --include-unknown).
+        int AtualizarUm(PacotePendente p, int indice1, int total, EstimadorFila estFila,
+            Action<string> log, Action<ProgressoPacote> progressoDetalhado, ControleExecucao controle)
         {
-            log(string.Format("Atualizando {0} ({1}, origem {2}): {3} → {4}...",
-                p.Nome, p.Id, p.Fonte, p.Versao, p.Disponivel));
+            log(string.Format("Atualizando ({0}/{1}) {2} ({3}, origem {4}): {5} → {6}...",
+                indice1, total, p.Nome, p.Id, p.Fonte, p.Versao, p.Disponivel));
             bool desconhecida = p.Desconhecida;
-            var r = UpgradeId(p, desconhecida, "", log, progresso);
+            var r = UpgradeId(p, indice1, total, estFila, desconhecida, "", log, progressoDetalhado, controle);
             if (r.Codigo == 0) return 0;
 
+            if (r.Expirou)
+            {
+                log("    Pacote sem avanço no winget; tentando novamente (2/2) em 10 segundos...");
+                if (!Esperar(10, controle)) return COD_TEMPO_ESGOTADO;
+                r = UpgradeId(p, indice1, total, estFila, desconhecida, "", log, progressoDetalhado, controle);
+                return r.Expirou ? COD_TEMPO_ESGOTADO : r.Codigo;
+            }
             if (AtualizacaoWinget.EhRede(r.Codigo))
             {
                 log("    Falha de rede ou do serviço; nova tentativa em 15 segundos.");
                 if (!Esperar(15, controle)) return r.Codigo;
-                r = UpgradeId(p, desconhecida, "", log, progresso);
+                r = UpgradeId(p, indice1, total, estFila, desconhecida, "", log, progressoDetalhado, controle);
             }
             else if (AtualizacaoWinget.EhEmUso(r.Codigo))
             {
                 log("    O programa ou outra instalação está em uso; nova tentativa em 30 segundos. " +
                     "Se " + p.Nome + " estiver aberto, feche-o agora.");
                 if (!Esperar(30, controle)) return r.Codigo;
-                r = UpgradeId(p, desconhecida, "", log, progresso);
+                r = UpgradeId(p, indice1, total, estFila, desconhecida, "", log, progressoDetalhado, controle);
             }
             else if (r.Codigo == AtualizacaoWinget.COD_HASH && LiberarHash(log))
             {
                 log("    Hash do manifesto desatualizado — repetindo sem essa conferência...");
-                r = UpgradeId(p, desconhecida, " --ignore-security-hash", log, progresso);
+                r = UpgradeId(p, indice1, total, estFila, desconhecida, " --ignore-security-hash", log, progressoDetalhado, controle);
             }
             else if (!desconhecida && r.Codigo == AtualizacaoWinget.COD_VERSAO_NAO_MAIS_NOVA)
             {
-                r = UpgradeId(p, true, "", log, progresso);
+                r = UpgradeId(p, indice1, total, estFila, true, "", log, progressoDetalhado, controle);
             }
-            return r.Codigo;
+            return r.Expirou ? COD_TEMPO_ESGOTADO : r.Codigo;
         }
 
-        ResultadoExec UpgradeId(PacotePendente p, bool incluirDesconhecida, string extras,
-            Action<string> log, Action<int> progresso)
+        ResultadoExec UpgradeId(PacotePendente p, int indice1, int total, EstimadorFila estFila,
+            bool incluirDesconhecida, string extras,
+            Action<string> log, Action<ProgressoPacote> progressoDetalhado, ControleExecucao controle)
         {
-            var parse = new ParseWinget(log, progresso == null
-                ? null
-                : (Action<int, string>)delegate(int pct, string d) { progresso(pct); }, null);
-            return Executor.Rodar(winget,
+            var parse = new ParseWinget(log, null, p.Nome);
+            Action<TimeSpan, TimeSpan> emitir = delegate(TimeSpan dec, TimeSpan sem)
+            {
+                ping.AtualizarSeNecessario();
+                if (progressoDetalhado == null) return;
+                int pctItem = parse.UltimoPercentual;
+                int geral = total > 0 ? Math.Min(100, ((indice1 - 1) * 100 + pctItem) / total) : pctItem;
+                TimeSpan? etaItem = parse.TempoRestante(dec);
+                TimeSpan? etaGeral = estFila != null ? estFila.TempoRestanteGeral(etaItem, dec) : etaItem;
+                progressoDetalhado(new ProgressoPacote
+                {
+                    PercentualGeral = geral,
+                    IndiceItem = indice1,
+                    TotalItens = total,
+                    NomeItem = p.Nome,
+                    Subtitulo = string.Format("{0} → {1}", p.Versao, p.Disponivel),
+                    FaseItem = parse.FaseAtual,
+                    PercentualItem = pctItem,
+                    BytesBaixados = parse.BytesBaixados,
+                    BytesTotal = parse.BytesTotal,
+                    VelocidadeBytesPorSeg = parse.VelocidadeBytesPorSeg,
+                    PingMs = ping.UltimoMs,
+                    DecorridoItem = dec,
+                    TempoSemMudanca = sem,
+                    TempoRestanteItem = etaItem,
+                    TempoRestanteGeral = etaGeral
+                });
+            };
+            emitir(TimeSpan.Zero, TimeSpan.Zero);
+
+            return Executor.RodarComVigilia(winget,
                 "upgrade --id " + p.Id + " --exact --source " + p.Fonte + " --silent" +
                 (incluirDesconhecida ? " --include-unknown" : "") + extras + ARGS_COMUNS,
-                Encoding.UTF8, parse.Linha);
+                Encoding.UTF8, parse.Linha, controle,
+                TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(20), emitir);
         }
 
         // Espera curta que ainda respeita Parar (Pausar so vale entre pacotes).
@@ -1349,22 +1592,43 @@ namespace AutoInstall
             return true;
         }
 
-        void AtualizarEmLote(Estado estado, Action<string> log, Action<int> progresso)
+        void AtualizarEmLote(Estado estado, Action<string> log, Action<ProgressoPacote> progressoDetalhado,
+            ControleExecucao controle)
         {
             log("winget upgrade --all...");
-            var parse = new ParseWinget(log, progresso == null
-                ? null
-                : (Action<int, string>)delegate(int p, string d) { progresso(p); }, null);
-            var r = Executor.Rodar(winget,
+            var parse = new ParseWinget(log, null, "Atualização em lote");
+            var r = Executor.RodarComVigilia(winget,
                 "upgrade --all --include-unknown --silent" + ARGS_COMUNS,
-                Encoding.UTF8, parse.Linha);
+                Encoding.UTF8, parse.Linha, controle,
+                TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(35),
+                delegate(TimeSpan dec, TimeSpan sem)
+                {
+                    ping.AtualizarSeNecessario();
+                    if (progressoDetalhado != null)
+                        progressoDetalhado(new ProgressoPacote
+                        {
+                            PercentualGeral = parse.UltimoPercentual,
+                            IndiceItem = 1,
+                            TotalItens = 1,
+                            NomeItem = "Pacotes em lote (winget)",
+                            FaseItem = parse.FaseAtual,
+                            PercentualItem = parse.UltimoPercentual,
+                            BytesBaixados = parse.BytesBaixados,
+                            BytesTotal = parse.BytesTotal,
+                            VelocidadeBytesPorSeg = parse.VelocidadeBytesPorSeg,
+                            PingMs = ping.UltimoMs,
+                            DecorridoItem = dec,
+                            TempoSemMudanca = sem,
+                            TempoRestanteItem = parse.TempoRestante(dec)
+                        });
+                });
             estado.Upgrades.Add(string.Format("Lista ilegível: modo em lote (upgrade --all) " +
                 "executado uma vez [{0}].", AtualizacaoWinget.Hex(r.Codigo)));
             estado.Salvar();
         }
 
-        // Interpreta a saida do winget: extrai percentuais (ou "X MB / Y MB")
-        // para a barra de progresso e repassa as linhas informativas ao log.
+        // Interpreta a saida do winget: extrai fase, percentuais e bytes
+        // ("X MB / Y MB"), calcula velocidade e ETA, e repassa linhas uteis.
         class ParseWinget
         {
             static readonly Regex RxPct = new Regex(@"(\d{1,3})(?:[.,]\d+)?\s*%");
@@ -1374,13 +1638,26 @@ namespace AutoInstall
             readonly Action<string> log;
             readonly Action<int, string> progresso;
             readonly string nome;
-            int ultimoPct = -1;
+            readonly EstimadorProgresso estimador = new EstimadorProgresso();
+            readonly Stopwatch relogio = Stopwatch.StartNew();
+            readonly object trava = new object();
+
+            int ultimoPct;
+            string faseAtual = "Preparando";
             string ultimaLinha;
 
-            // Ultima linha informativa que o winget escreveu. Em caso de falha
-            // e ela que explica o motivo, na lingua do sistema e melhor do que
-            // qualquer tabela de codigos que eu mantivesse aqui.
             public string UltimaMensagem;
+
+            public int UltimoPercentual { get { lock (trava) { return ultimoPct; } } }
+            public string FaseAtual { get { lock (trava) { return faseAtual; } } }
+            public long BytesBaixados { get { lock (trava) { return estimador.BytesBaixados; } } }
+            public long BytesTotal { get { lock (trava) { return estimador.BytesTotal; } } }
+            public double VelocidadeBytesPorSeg { get { lock (trava) { return estimador.VelocidadeBytesPorSeg; } } }
+
+            public TimeSpan? TempoRestante(TimeSpan agora)
+            {
+                lock (trava) { return estimador.TempoRestante(agora); }
+            }
 
             public ParseWinget(Action<string> log, Action<int, string> progresso, string nome)
             {
@@ -1395,34 +1672,95 @@ namespace AutoInstall
                 string l = bruta.Trim();
                 if (l.Length == 0) return;
 
-                int pct = -1;
-                MatchCollection ms = RxPct.Matches(l);
-                if (ms.Count > 0)
+                string lower = l.ToLowerInvariant();
+                bool mudou = false;
+                int pctAtual = 0;
+
+                lock (trava)
                 {
-                    int v;
-                    if (int.TryParse(ms[ms.Count - 1].Groups[1].Value, out v)) pct = v;
-                }
-                else
-                {
+                    TimeSpan agora = relogio.Elapsed;
+                    if (lower.Contains("downloading") || lower.Contains("baixando"))
+                        faseAtual = "Baixando";
+                    else if (lower.Contains("verifying") || lower.Contains("hash") || lower.Contains("verificando"))
+                        faseAtual = "Verificando integridade";
+                    else if (lower.Contains("starting package install") || lower.Contains("iniciando a instalação") ||
+                             lower.Contains("installing") || lower.Contains("instalando"))
+                    {
+                        faseAtual = "Instalando";
+                        if (ultimoPct < 85) ultimoPct = 85;
+                    }
+                    else if (lower.Contains("successfully installed") || lower.Contains("instalado com êxito"))
+                    {
+                        faseAtual = "Concluído";
+                        ultimoPct = 100;
+                    }
+
+                    int pct = -1;
                     Match mb = RxBytes.Match(l);
                     if (mb.Success)
                     {
-                        double feito = ParseTamanho(mb.Groups[1].Value, mb.Groups[2].Value);
-                        double total = ParseTamanho(mb.Groups[3].Value, mb.Groups[4].Value);
-                        if (total > 0) pct = (int)(feito * 100 / total);
+                        long feito = (long)ParseTamanho(mb.Groups[1].Value, mb.Groups[2].Value);
+                        long total = (long)ParseTamanho(mb.Groups[3].Value, mb.Groups[4].Value);
+                        if (total > 0)
+                        {
+                            faseAtual = "Baixando";
+                            estimador.RegistrarBytes(feito, total, agora);
+                            // Download ocupa 0..85% do item; instalacao fecha 85..100%
+                            pct = Math.Min(85, (int)(feito * 85L / total));
+                        }
                     }
+                    else
+                    {
+                        MatchCollection ms = RxPct.Matches(l);
+                        if (ms.Count > 0)
+                        {
+                            int v;
+                            if (int.TryParse(ms[ms.Count - 1].Groups[1].Value, out v))
+                            {
+                                pct = v;
+                                estimador.RegistrarPercentual(v, agora);
+                            }
+                        }
+                    }
+
+                    if (pct >= 0 && pct <= 100 && pct != ultimoPct)
+                    {
+                        ultimoPct = pct;
+                        mudou = true;
+                    }
+                    pctAtual = ultimoPct;
                 }
-                if (pct >= 0 && pct <= 100 && pct != ultimoPct && progresso != null)
-                {
-                    ultimoPct = pct;
-                    progresso(pct, nome == null ? null : string.Format("{0}: {1}%", nome, pct));
-                }
+
+                if (mudou && progresso != null)
+                    progresso(pctAtual, FormatarDetalhe(relogio.Elapsed, TimeSpan.Zero));
 
                 if (SoBarraDeProgresso(l)) return;
                 if (l == ultimaLinha) return;
                 ultimaLinha = l;
                 if (l.Length >= 15) UltimaMensagem = Encurtar(l);
                 if (log != null) log("    " + l);
+            }
+
+            public string FormatarDetalhe(TimeSpan decorrido, TimeSpan semAtividade)
+            {
+                lock (trava)
+                {
+                    var partes = new List<string>();
+                    string prefixo = string.IsNullOrEmpty(nome) ? faseAtual : (nome + ": " + faseAtual);
+                    partes.Add(string.Format("{0} ({1}%)", prefixo, ultimoPct));
+                    if (estimador.BytesTotal > 0 && faseAtual == "Baixando")
+                    {
+                        string vel = EstimadorProgresso.FormatarVelocidade(estimador.VelocidadeBytesPorSeg);
+                        partes.Add(string.Format("{0} / {1}{2}",
+                            EstimadorProgresso.FormatarBytes(estimador.BytesBaixados),
+                            EstimadorProgresso.FormatarBytes(estimador.BytesTotal),
+                            vel.Length > 0 ? " · " + vel : ""));
+                    }
+                    TimeSpan? eta = estimador.TempoRestante(decorrido);
+                    partes.Add(EstimadorProgresso.FormatarEta(eta, semAtividade));
+                    partes.Add(EstimadorProgresso.FormatarRelogio(decorrido));
+                    return string.Join(" · ", partes.ToArray());
+                }
             }
 
             static string Encurtar(string l)

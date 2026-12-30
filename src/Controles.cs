@@ -122,10 +122,12 @@ namespace AutoInstall
         }
     }
 
-    // Barra de progresso no tema escuro/laranja com o percentual no centro.
+    // Barra de progresso no tema escuro/laranja com o percentual (ou texto) no centro.
     public class BarraProgresso : Control
     {
         int valor;
+        string textoCentro;
+        Color corFrente = Tema.Laranja;
 
         public BarraProgresso()
         {
@@ -146,6 +148,24 @@ namespace AutoInstall
             }
         }
 
+        public string TextoCentro
+        {
+            get { return textoCentro; }
+            set
+            {
+                if (value != textoCentro) { textoCentro = value; Invalidate(); }
+            }
+        }
+
+        public Color CorFrente
+        {
+            get { return corFrente; }
+            set
+            {
+                if (value != corFrente) { corFrente = value; Invalidate(); }
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
@@ -154,14 +174,15 @@ namespace AutoInstall
 
             int w = (int)(Width * (valor / 100.0));
             if (w > 0)
-                using (var frente = new SolidBrush(Tema.Laranja))
+                using (var frente = new SolidBrush(corFrente))
                     g.FillRectangle(frente, 0, 0, w, Height);
 
             using (var borda = new Pen(Tema.Borda))
                 g.DrawRectangle(borda, 0, 0, Width - 1, Height - 1);
 
-            string txt = valor + "%";
-            using (var fonte = new Font("Segoe UI Semibold", 10f))
+            string txt = string.IsNullOrEmpty(textoCentro) ? (valor + "%") : textoCentro;
+            float tamFonte = Height <= 22 ? 8.5f : 10f;
+            using (var fonte = new Font("Segoe UI Semibold", tamFonte))
             {
                 SizeF medida = g.MeasureString(txt, fonte);
                 float x = (Width - medida.Width) / 2f;

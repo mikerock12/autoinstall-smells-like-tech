@@ -110,13 +110,18 @@ namespace AutoInstall
                 psi.WorkingDirectory = pasta;
                 using (var p = Process.Start(psi))
                 {
-                    while (!p.WaitForExit(5000))
+                    while (!p.WaitForExit(2000))
                     {
-                        int min = (int)relogio.Elapsed.TotalMinutes;
-                        int pct = Math.Min(95, 3 + min * 92 / 25);   // estimativa: ~25 min
+                        TimeSpan dec = relogio.Elapsed;
+                        int pct = Math.Min(95, 3 + (int)(dec.TotalSeconds * 92.0 / 1500.0));   // estimativa: ~25 min
+                        TimeSpan restante = TimeSpan.FromMinutes(25) - dec;
+                        string eta = restante.TotalSeconds > 30
+                            ? "restante ~" + EstimadorProgresso.FormatarDuracao(restante)
+                            : "finalizando instalação";
                         progresso(pct, string.Format(
-                            "Instalando o Office — {0} min decorridos (estimativa de tempo, sem interação)", min));
-                        if (relogio.Elapsed.TotalMinutes > TIMEOUT_MIN)
+                            "Instalando Microsoft 365 ({0}%) · {1} decorridos · {2}",
+                            pct, EstimadorProgresso.FormatarDuracao(dec), eta));
+                        if (dec.TotalMinutes > TIMEOUT_MIN)
                         {
                             try { p.Kill(); }
                             catch { }

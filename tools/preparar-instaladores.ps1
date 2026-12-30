@@ -1,24 +1,10 @@
-# Poe os PROPRIOS instaladores em dia antes de instalar qualquer programa.
-#
-# Atualiza, pela API WinRT da Loja (AppInstallManager), os dois pacotes de que
-# todo o resto depende:
+# Poe os PROPRIOS instaladores em dia antes de instalar qualquer programa:
 #   - Microsoft.DesktopAppInstaller  = o winget
 #   - Microsoft.WindowsStore         = o cliente da Loja (a fonte msstore)
 #
-# Por que pela Loja e nao pelo "winget upgrade": um winget velho o bastante
-# pode nao conseguir se atualizar sozinho, e um cliente da Loja
-# desatualizado derruba a fonte msstore inteira. A Loja atualiza os dois por
-# fora, sem depender deles.
-#
-# Roda no Windows PowerShell 5.1. Reporta o andamento em linhas "SLT-..."
-# que o AutoInstall interpreta (LojaMicrosoft.cs, classe LojaAppInstaller):
-#   SLT-INICIO | SLT-INFO:msg | SLT-ALVO:familia | SLT-PROG:pct:familia
-#   SLT-OK:familia | SLT-SEM:familia | SLT-ERRO:familia:estado
-#   SLT-FIM:atualizados:erros | SLT-FALHA:mensagem
-# (linhas do protocolo sao ASCII puro: a saida redirecionada usa a codepage
-# OEM e acentos virariam lixo)
-#
-# Este arquivo e embutido no exe como recurso e extraido para %TEMP% na hora.
+# Roda no Windows PowerShell 5.1. Reporta linhas ASCII "SLT-..." interpretadas
+# por LojaAppInstaller (LojaMicrosoft.cs), com deteccao de travamento por item,
+# retomada automatica e telemetria de bytes/estado.
 
 $ErrorActionPreference = 'Stop'
 try {
@@ -45,60 +31,124 @@ try {
 
     $atualizados = 0
     $erros = 0
-    # Curto de proposito: isto e so o preparo. Se a Loja demorar demais, o
-    # AutoInstall segue com o winget que tem - melhor do que travar aqui.
-    $limite = (Get-Date).AddMinutes(12)
+    $limite = (Get-Date).AddMinutes(10)
 
     foreach ($familia in $alvos) {
         Write-Output ('SLT-ALVO:' + $familia)
-        $item = $null
-        try {
-            $item = Await ($mgr.UpdateAppByPackageFamilyNameAsync($familia)) $tipoItem
-        }
-        catch {
-            # Pacote nao instalado pela Loja, ou API indisponivel nesta edicao.
-            Write-Output ('SLT-ERRO:' + $familia + ':' + $_.Exception.GetType().Name)
-            $erros++
-            continue
-        }
+        $concluidoAlvo = $false
 
-        if ($null -eq $item) {
-            Write-Output ('SLT-SEM:' + $familia)
-            continue
-        }
+        for ($tentativa = 1; $tentativa -le 2 -and -not $concluidoAlvo; $tentativa++) {
+            $item = $null
+            try {
+                $item = Await ($mgr.UpdateAppByPackageFamilyNameAsync($familia)) $tipoItem
+            }
+            catch {
+                Write-Output ('SLT-ERRO:' + $familia + ':' + $_.Exception.GetType().Name)
+                $erros++
+                $concluidoAlvo = $true
+                break
+            }
 
-        # A fila e da Loja: aqui so acompanhamos ate terminar.
-        $ultimo = -1
-        while ($true) {
-            $st = $null
-            try { $st = $item.GetCurrentStatus() } catch { }
-            if ($null -eq $st) {
-                Write-Output ('SLT-OK:' + $familia)
-                $atualizados++
+            if ($null -eq $item) {
+                if ($tentativa -eq 1) { Write-Output ('SLT-SEM:' + $familia) }
+                else { Write-Output ('SLT-OK:' + $familia); $atualizados++ }
+                $concluidoAlvo = $true
                 break
             }
-            $es = [string]$st.InstallState
-            if ($es -eq 'Completed') {
-                Write-Output ('SLT-OK:' + $familia)
-                $atualizados++
-                break
+
+            $ultimoEstado = ''
+            $ultimoPct = -1
+            $ultimosBytes = [int64]-1
+            $ultimaMudanca = Get-Date
+            $ultimoRestart = [DateTime]::MinValue
+
+            while ($true) {
+                $agora = Get-Date
+                $st = $null
+                $erroSt = $false
+                try { $st = $item.GetCurrentStatus() } catch { $erroSt = $true }
+                if ($null -eq $st -and -not $erroSt) {
+                    Write-Output ('SLT-OK:' + $familia)
+                    $atualizados++
+                    $concluidoAlvo = $true
+                    break
+                }
+                if ($erroSt) {
+                    if (($agora - $ultimaMudanca).TotalSeconds -ge 20) {
+                        Write-Output ('SLT-OK:' + $familia)
+                        $atualizados++
+                        $concluidoAlvo = $true
+                        break
+                    }
+                    Start-Sleep -Seconds 2
+                    continue
+                }
+
+                $es = [string]$st.InstallState
+                if ($es -eq 'Completed') {
+                    Write-Output ('SLT-OK:' + $familia)
+                    $atualizados++
+                    $concluidoAlvo = $true
+                    break
+                }
+                if ($es -eq 'Error' -or $es -eq 'Canceled') {
+                    if ($tentativa -lt 2) {
+                        Write-Output ('SLT-RETRY:' + $familia + ':' + $es + ':' + $tentativa)
+                        Start-Sleep -Seconds 4
+                        break
+                    }
+                    Write-Output ('SLT-ERRO:' + $familia + ':' + $es)
+                    $erros++
+                    $concluidoAlvo = $true
+                    break
+                }
+
+                if ($es -eq 'Paused' -or $es -eq 'PausedWiFiRecommended' -or $es -eq 'ReadyToDownload') {
+                    if (($agora - $ultimoRestart).TotalSeconds -ge 15) {
+                        $ultimoRestart = $agora
+                        try { $item.Restart() } catch { }
+                    }
+                }
+
+                $pct = 0
+                try { $pct = [int][Math]::Floor([double]$st.PercentComplete) } catch { }
+                $bytesB = [int64]0
+                $bytesT = [int64]0
+                try { $bytesB = [int64]$st.BytesDownloaded } catch { }
+                try { $bytesT = [int64]$st.DownloadSizeInBytes } catch { }
+
+                if ($es -ne $ultimoEstado -or $pct -ne $ultimoPct -or $bytesB -ne $ultimosBytes) {
+                    $ultimoEstado = $es
+                    $ultimoPct = $pct
+                    $ultimosBytes = $bytesB
+                    $ultimaMudanca = $agora
+                }
+
+                Write-Output ('SLT-ITEM:' + $pct + ':' + $familia + ':' + $es + ':' + $bytesB + ':' + $bytesT)
+
+                $paradoSeg = [int](($agora - $ultimaMudanca).TotalSeconds)
+                if ($paradoSeg -ge 150) {
+                    try { $item.Cancel() } catch { }
+                    if ($tentativa -lt 2) {
+                        Write-Output ('SLT-RETRY:' + $familia + ':' + $es + ':' + $tentativa)
+                        Start-Sleep -Seconds 4
+                        break
+                    }
+                    Write-Output ('SLT-ERRO:' + $familia + ':TempoSemAvanco')
+                    $erros++
+                    $concluidoAlvo = $true
+                    break
+                }
+
+                if ($agora -gt $limite) {
+                    try { $item.Cancel() } catch { }
+                    Write-Output ('SLT-ERRO:' + $familia + ':Tempo')
+                    $erros++
+                    $concluidoAlvo = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 1500
             }
-            if ($es -eq 'Error' -or $es -eq 'Canceled') {
-                Write-Output ('SLT-ERRO:' + $familia + ':' + $es)
-                $erros++
-                break
-            }
-            $pct = [int]$st.PercentComplete
-            if ($pct -ne $ultimo) {
-                $ultimo = $pct
-                Write-Output ('SLT-PROG:' + $pct + ':' + $familia)
-            }
-            if ((Get-Date) -gt $limite) {
-                Write-Output ('SLT-ERRO:' + $familia + ':Tempo')
-                $erros++
-                break
-            }
-            Start-Sleep -Seconds 2
         }
     }
 

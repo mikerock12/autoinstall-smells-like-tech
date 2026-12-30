@@ -680,6 +680,116 @@ class RegressionTests
             !AtualizacaoWinget.EhRede(unchecked((int)0x8A150101)), "Classificacao de codigos para repeticao");
         Conferir(AtualizacaoWinget.Situacao(unchecked((int)0x8A150068)).Contains("pin"), "Pin informado no relatorio");
     }
+    static void TestarTelemetriaEPersistencia()
+    {
+        // EstimadorProgresso por bytes (velocidade e ETA) e por percentual
+        var est = new EstimadorProgresso();
+        est.RegistrarBytes(10 * 1048576L, 100 * 1048576L, TimeSpan.FromSeconds(1));
+        est.RegistrarBytes(20 * 1048576L, 100 * 1048576L, TimeSpan.FromSeconds(3));
+        Conferir(est.VelocidadeBytesPorSeg > 1024 * 1024, "Velocidade em bytes/s deve ser positiva");
+        TimeSpan? etaBytes = est.TempoRestante(TimeSpan.FromSeconds(3));
+        Conferir(etaBytes.HasValue && etaBytes.Value.TotalSeconds >= 5 && etaBytes.Value.TotalSeconds <= 40,
+            "ETA por bytes deve refletir o restante proporcional a velocidade");
+        // Parado sem novos bytes por > 20s -> ETA volta null (nao mostra numero falso)
+        est.RegistrarBytes(20 * 1048576L, 100 * 1048576L, TimeSpan.FromSeconds(30));
+        Conferir(!est.TempoRestante(TimeSpan.FromSeconds(30)).HasValue,
+            "Download travado por mais de 20s nao deve mostrar ETA enganoso");
+
+        var estPct = new EstimadorProgresso();
+        estPct.RegistrarPercentual(0, TimeSpan.FromSeconds(0));
+        estPct.RegistrarPercentual(25, TimeSpan.FromSeconds(10));
+        TimeSpan? etaPct = estPct.TempoRestante(TimeSpan.FromSeconds(10));
+        Conferir(etaPct.HasValue && etaPct.Value.TotalSeconds >= 25 && etaPct.Value.TotalSeconds <= 35,
+            "ETA por percentual deve estimar ~30s quando 25% levou 10s");
+
+        Conferir(EstimadorProgresso.FormatarBytes(512) == "512 B" &&
+            EstimadorProgresso.FormatarBytes(5 * 1048576L).Contains("MB"), "Formatacao de bytes");
+        Conferir(EstimadorProgresso.FormatarVelocidade(2.5 * 1048576).Contains("MB/s") &&
+            EstimadorProgresso.FormatarVelocidade(0) == "", "Formatacao de velocidade");
+        Conferir(EstimadorProgresso.FormatarDuracao(TimeSpan.FromSeconds(125)) == "2m 05s" &&
+            EstimadorProgresso.FormatarRelogio(TimeSpan.FromSeconds(65)) == "00:01:05", "Formatacao de tempo");
+        Conferir(MedidorPing.FormatarPing(-2).Contains("medindo") &&
+            MedidorPing.FormatarPing(-1).Contains("sem resposta") &&
+            MedidorPing.FormatarPing(19) == "Ping Microsoft: 19 ms", "Formatacao do ping Microsoft");
+
+        var fila = new EstimadorFila(5);
+        fila.RegistrarConcluido(TimeSpan.FromSeconds(20));
+        fila.RegistrarConcluido(TimeSpan.FromSeconds(30));
+        TimeSpan? etaGeral = fila.TempoRestanteGeral(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(15));
+        Conferir(etaGeral.HasValue && etaGeral.Value.TotalSeconds >= 55 && etaGeral.Value.TotalSeconds <= 65,
+            "Estimador de fila deve somar o restante do item atual com a media dos proximos itens");
+
+        Conferir(AtualizadorWindows.TraduzirFaseDownload((int)DownloadPhase.dphDownloading) == "Baixando" &&
+            AtualizadorWindows.TraduzirFaseDownload((int)DownloadPhase.dphVerifying).Contains("Verificando") &&
+            AtualizadorWindows.DescreverFaseInstalacao(0).Contains("Preparando") &&
+            AtualizadorWindows.DescreverFaseInstalacao(45) == "Instalando",
+            "Traducao de fases de download e instalacao do Windows Update");
+
+        // Protocolo detalhado e anti-travamento da Microsoft Store
+        var loja = new LojaMicrosoft();
+        var logsLoja = new List<string>();
+        ProgressoLoja ultimoProg = null;
+        loja.AoLogar = logsLoja.Add;
+        loja.AoProgressoDetalhado = delegate(ProgressoLoja p) { ultimoProg = p; };
+        loja.TratarLinha("SLT-TOTAL:31");
+        loja.TratarLinha("SLT-ITEM:97:30:31:Microsoft.GamingApp_8wekyb3d8bbwe:Downloading:60:62914560:104857600:4:1");
+        Conferir(ultimoProg != null && ultimoProg.PercentualGeral == 97 && ultimoProg.Concluidos == 30 &&
+            ultimoProg.Total == 31 && ultimoProg.NomeItem == "Microsoft.GamingApp" &&
+            ultimoProg.EstadoItem == "Baixando" && ultimoProg.PercentualItem == 60 &&
+            ultimoProg.BytesTotal == 104857600,
+            "Protocolo SLT-ITEM da Loja deve extrair status individual, bytes e porcentagem");
+        Conferir(LojaMicrosoft.FormatarDetalhe(ultimoProg).Contains("Microsoft.GamingApp: Baixando (60%)"),
+            "Detalhe da Loja deve identificar o item em andamento e sua porcentagem real");
+        loja.TratarLinha("SLT-RETRY:Microsoft.GamingApp_8wekyb3d8bbwe:Pending:1");
+        loja.TratarLinha("SLT-STALL:Microsoft.GamingApp_8wekyb3d8bbwe:Pending:0");
+        loja.TratarLinha("SLT-OK:Microsoft.WindowsCalculator_8wekyb3d8bbwe");
+        Conferir(loja.TravadosPulados == 1 && loja.Concluidos == 1 &&
+            logsLoja.Any(l => l.Contains("retomando 1/2")) &&
+            logsLoja.Any(l => l.Contains("tempo limite") && l.Contains("pulado")),
+            "Loja deve registrar novas tentativas e pular item travado sem prender a fila");
+
+        // Watchdog do Executor: processo que nao produz saida e encerrado pelo limite de inatividade
+        int ticks = 0;
+        var swVigilia = System.Diagnostics.Stopwatch.StartNew();
+        var rTravado = Executor.RodarComVigilia(
+            Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            "-NoProfile -Command \"Start-Sleep -Seconds 25\"",
+            null, null, null,
+            TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(6),
+            delegate(TimeSpan d, TimeSpan s) { ticks++; });
+        swVigilia.Stop();
+        Conferir(rTravado.Expirou && ticks >= 1 && swVigilia.Elapsed.TotalSeconds < 12,
+            "Executor.RodarComVigilia deve emitir ticks e encerrar processo travado ao atingir inatividade");
+
+        // Modo "Sou ousado": desempenho maximo permanente + desligar APENAS o monitor em 15 min (sem protetor)
+        string[] ajustes = Energia.AjustesModoOusado();
+        Conferir(Energia.MINUTOS_MONITOR_OUSADO == 15 &&
+            ajustes.Contains("/change monitor-timeout-ac 15") &&
+            ajustes.Contains("/change monitor-timeout-dc 15") &&
+            ajustes.Contains("/change disk-timeout-ac 0") &&
+            ajustes.Contains("/change standby-timeout-ac 0") &&
+            ajustes.Contains("/change hibernate-timeout-ac 0"),
+            "Modo ousado deve manter discos/suspensao/hibernacao em 0 e desligar apenas o monitor em 15 min");
+        var estOusado = new Estado { ModoOusado = true, ProtetorConfigurado = true };
+        var relOusado = (string)typeof(TelaFinal).GetMethod("MontarRelatorio", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { estOusado });
+        Conferir(relOusado.Contains("Apenas o monitor desliga automaticamente após 15 minutos") &&
+            !relOusado.Contains("Protetor de tela"),
+            "Relatorio do modo ousado deve informar desligamento do monitor em 15 min e nao protetor de tela");
+
+        // Barra secundaria de item na TelaProgresso
+        using (var prog = new TelaProgresso())
+        {
+            prog.Size = new Size(1400, 820);
+            prog.ProgressoItem(42, "Baixando: 42%");
+            var barraItem = Campo<BarraProgresso>(prog, "barraItem");
+            Conferir(barraItem.Visible && barraItem.Valor == 42 && barraItem.TextoCentro == "Baixando: 42%" &&
+                Campo<TextBox>(prog, "caixaLog").Height > 450,
+                "TelaProgresso deve exibir barra secundaria do item mantendo espaco amplo para o log");
+            prog.LimparItem();
+            Conferir(!barraItem.Visible, "LimparItem deve ocultar a barra secundaria entre fases");
+        }
+    }
     [STAThread]
     static int Main(string[] args)
     {
@@ -694,6 +804,7 @@ class RegressionTests
             TestarResultadosWindowsUpdate();
             TestarIconesEDiscos();
             TestarJanelaEPersistencia();
+            TestarTelemetriaEPersistencia();
             TestarCatalogoETela();
             if (args.Contains("--capturas")) GerarCapturasDocumentacao();
             if (args.Contains("--wu-smoke")) SmokeCom();

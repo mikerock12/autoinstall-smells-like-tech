@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using WUApiLib;
 
 namespace AutoInstall
@@ -12,6 +14,7 @@ namespace AutoInstall
         public bool Driver;
         public bool Interativa;
         public bool Baixado;
+        public long TamanhoBytes;
         public string Resultado;
     }
 
@@ -27,17 +30,39 @@ namespace AutoInstall
         public int Instalados { get { return Itens.FindAll(i => i.Resultado == "ok" || i.Resultado == "ok com avisos").Count; } }
     }
 
+    public class ProgressoUpdate
+    {
+        public bool EhDownload;
+        public int PercentualGeral;
+        public int IndiceItem;
+        public int TotalItens;
+        public int PercentualItem;
+        public string Titulo;
+        public string FaseItem;
+        public long BytesBaixados;
+        public long BytesTotal;
+        public double VelocidadeBytesPorSeg;
+        public int PingMs;
+        public TimeSpan DecorridoItem;
+        public TimeSpan TempoSemMudanca;
+        public TimeSpan? TempoRestanteItem;
+        public TimeSpan? TempoRestanteGeral;
+        public int Tentativa;
+        public int TotalTentativas;
+    }
+
     public class AtualizadorWindows
     {
         public Action<int, int, int, string> AoProgredirDownload;
         public Action<int, int, int, string> AoProgredirInstalacao;
+        public Action<ProgressoUpdate> AoProgressoDetalhado;
         public Action<string> AoLogar;
         public Action<string> AoAguardar;
         public bool RebootNecessario;
         IUpdateSession3 sessao;
+        readonly MedidorPing ping = new MedidorPing();
 
         void Log(string mensagem) { if (AoLogar != null) AoLogar(mensagem); }
-
 
         IUpdateSession3 ObterSessao()
         {
@@ -61,6 +86,21 @@ namespace AutoInstall
         public static string Erro(Exception ex)
         {
             return ex.Message + string.Format(" (0x{0:X8})", ex.HResult);
+        }
+
+        public static string TraduzirFaseDownload(int fase)
+        {
+            if (fase == (int)DownloadPhase.dphInitializing) return "Inicializando";
+            if (fase == (int)DownloadPhase.dphDownloading) return "Baixando";
+            if (fase == (int)DownloadPhase.dphVerifying) return "Verificando integridade";
+            return "Baixando";
+        }
+
+        public static string DescreverFaseInstalacao(int pct)
+        {
+            if (pct <= 0) return "Preparando instalação";
+            if (pct >= 100) return "Finalizando pacote";
+            return "Instalando";
         }
 
         internal struct ResultadoComItem
@@ -121,15 +161,22 @@ namespace AutoInstall
         public ResultadoBusca Buscar(ControleExecucao controle)
         {
             if (controle != null && !controle.Prosseguir()) throw new OperationCanceledException();
+            ping.AtualizarSeNecessario();
             IUpdateSearcher buscador = ObterSessao().CreateUpdateSearcher();
             buscador.Online = true;
-            Log("Busca assíncrona iniciada (limite: 10 minutos por tentativa).");
+            Log("Busca assíncrona iniciada (limite: 6 minutos por tentativa).");
             ISearchJob job = buscador.BeginSearch("IsInstalled=0 and IsHidden=0", new CallbackFim(), null);
             ISearchResult resultado;
             try
             {
                 Esperar(delegate { return job.IsCompleted; }, null, job.RequestAbort, controle,
-                    TimeSpan.FromMinutes(10), "Busca");
+                    TimeSpan.FromMinutes(6), "Busca", delegate(TimeSpan decorrido, TimeSpan semMudanca)
+                    {
+                        ping.AtualizarSeNecessario();
+                        if (AoAguardar != null)
+                            AoAguardar(string.Format("Consultando catálogo Microsoft · {0} · {1}",
+                                EstimadorProgresso.FormatarRelogio(decorrido), ping.Texto()));
+                    });
                 resultado = buscador.EndSearch(job);
             }
             finally { LimparSeConcluido(delegate { return job.IsCompleted; }, job.CleanUp); }
@@ -151,11 +198,13 @@ namespace AutoInstall
                 if (u3 != null) { try { if (u3.BrowseOnly) opcional = true; } catch { } }
                 bool interativa = false;
                 try { interativa = u.InstallationBehavior.CanRequestUserInput; } catch { }
+                long tamanho = 0;
+                try { tamanho = (long)u.MaxDownloadSize; } catch { }
                 try { if (!u.EulaAccepted) u.AcceptEula(); }
                 catch (Exception ex) { Log("Não foi possível aceitar a licença de " + u.Title + ": " + Erro(ex)); }
                 rb.Colecao.Add(u);
                 rb.Itens.Add(new ItemUpdate { Titulo = u.Title, Opcional = opcional,
-                    Driver = driver, Interativa = interativa });
+                    Driver = driver, Interativa = interativa, TamanhoBytes = tamanho });
                 if (opcional) rb.Opcionais++;
                 if (driver) rb.Drivers++;
                 if (interativa) rb.Interativas++;
@@ -163,89 +212,254 @@ namespace AutoInstall
             return rb;
         }
 
+        // Baixa cada atualizacao individualmente com persistencia (ate 3 tentativas
+        // por item, limite de 3 minutos sem avanco), telemetria real de velocidade,
+        // ping Microsoft e tempo estimado. Uma atualizacao travada nao derruba as demais.
         public void Baixar(ResultadoBusca busca, ControleExecucao controle)
         {
-            if (controle != null && !controle.Prosseguir()) throw new OperationCanceledException();
-            IUpdateDownloader dl = ObterSessao().CreateUpdateDownloader();
-            dl.Updates = busca.Colecao;
-            try { dl.Priority = DownloadPriority.dpHigh; } catch { }
-            IDownloadJob job = dl.BeginDownload(new CallbackDownload(), new CallbackFim(), null);
-            IDownloadResult resultado;
-            try
-            {
-                Esperar(delegate { return job.IsCompleted; }, delegate
-                {
-                    IDownloadProgress p = job.GetProgress();
-                    int idx = p.CurrentUpdateIndex;
-                    if (AoProgredirDownload != null)
-                        AoProgredirDownload(p.PercentComplete, idx + 1, p.CurrentUpdatePercentComplete,
-                            idx >= 0 && idx < busca.Total ? busca.Itens[idx].Titulo : "");
-                    // Bytes contam como atividade mesmo quando a porcentagem nao muda.
-                    return p.TotalBytesDownloaded + ":" + idx + ":" + p.CurrentUpdateDownloadPhase;
-                }, job.RequestAbort, controle, TimeSpan.FromMinutes(15), "Download");
-                resultado = dl.EndDownload(job);
-            }
-            finally { LimparSeConcluido(delegate { return job.IsCompleted; }, job.CleanUp); }
+            if (busca == null || busca.Total == 0) return;
+            ping.AtualizarSeNecessario();
+            var fila = new EstimadorFila(busca.Total);
 
-            Log("Resultado do download: " + resultado.ResultCode + string.Format(" (0x{0:X8}).", resultado.HResult));
             for (int i = 0; i < busca.Total; i++)
             {
-                int indice = i;
-                RegistrarResultadoDownload(busca.Itens[indice],
-                    delegate { return busca.Colecao[indice].IsDownloaded; },
-                    delegate
+                if (controle != null && !controle.Prosseguir())
+                    throw new OperationCanceledException("Download interrompido pelo técnico.");
+
+                ItemUpdate item = busca.Itens[i];
+                IUpdate update = busca.Colecao[i];
+                int indiceHumano = i + 1;
+
+                bool jaNoCache = false;
+                try { jaNoCache = update.IsDownloaded; } catch { }
+                if (jaNoCache)
+                {
+                    item.Baixado = true;
+                    item.Resultado = null;
+                    Log(string.Format("[{0}/{1}] Já baixada no cache: {2}", indiceHumano, busca.Total, item.Titulo));
+                    NotificarDetalhe(new ProgressoUpdate
                     {
-                        var r = resultado.GetUpdateResult(indice);
-                        return new ResultadoComItem { Codigo = r.ResultCode, HResult = r.HResult };
-                    }, Log);
+                        EhDownload = true,
+                        PercentualGeral = indiceHumano * 100 / busca.Total,
+                        IndiceItem = indiceHumano,
+                        TotalItens = busca.Total,
+                        PercentualItem = 100,
+                        Titulo = item.Titulo,
+                        FaseItem = "Já baixada",
+                        BytesBaixados = item.TamanhoBytes,
+                        BytesTotal = item.TamanhoBytes,
+                        PingMs = ping.UltimoMs,
+                        Tentativa = 1,
+                        TotalTentativas = 3
+                    });
+                    continue;
+                }
+
+                var relogioItem = Stopwatch.StartNew();
+                BaixarUmItem(item, update, i, busca.Total, fila, controle);
+                relogioItem.Stop();
+                fila.RegistrarConcluido(relogioItem.Elapsed);
             }
         }
 
+        void BaixarUmItem(ItemUpdate item, IUpdate update, int indiceZero, int total,
+            EstimadorFila fila, ControleExecucao controle)
+        {
+            const int MAX_TENTATIVAS = 3;
+            int indiceHumano = indiceZero + 1;
+
+            for (int tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++)
+            {
+                if (controle != null && !controle.Prosseguir())
+                    throw new OperationCanceledException("Download interrompido pelo técnico.");
+
+                string tamTxt = item.TamanhoBytes > 0
+                    ? " (" + EstimadorProgresso.FormatarBytes(item.TamanhoBytes) + ")"
+                    : "";
+                Log(string.Format("[{0}/{1}] Baixando{2}: {3}{4}",
+                    indiceHumano, total,
+                    tentativa > 1 ? string.Format(" (tentativa {0}/{1})", tentativa, MAX_TENTATIVAS) : "",
+                    item.Titulo, tamTxt));
+
+                var estimador = new EstimadorProgresso();
+                var relogio = Stopwatch.StartNew();
+                int pctAtual = 0;
+                long bytesBaixados = 0;
+                long bytesTotal = item.TamanhoBytes;
+                string faseAtual = "Inicializando";
+
+                try
+                {
+                    var col = NovaColecao();
+                    col.Add(update);
+                    IUpdateDownloader dl = ObterSessao().CreateUpdateDownloader();
+                    dl.Updates = col;
+                    try { dl.Priority = DownloadPriority.dpHigh; } catch { }
+                    IDownloadJob job = dl.BeginDownload(new CallbackDownload(), new CallbackFim(), null);
+                    IDownloadResult resultado;
+                    try
+                    {
+                        Esperar(delegate { return job.IsCompleted; }, delegate
+                        {
+                            IDownloadProgress p = job.GetProgress();
+                            TimeSpan agora = relogio.Elapsed;
+                            pctAtual = Math.Max(0, Math.Min(100, p.CurrentUpdatePercentComplete));
+                            long tb = 0, tt = 0;
+                            try { tb = (long)p.TotalBytesDownloaded; } catch { }
+                            try { tt = (long)p.TotalBytesToDownload; } catch { }
+                            if (tt <= 0) tt = item.TamanhoBytes;
+                            bytesBaixados = tb;
+                            bytesTotal = tt;
+                            faseAtual = TraduzirFaseDownload((int)p.CurrentUpdateDownloadPhase);
+
+                            if (tb > 0 || tt > 0) estimador.RegistrarBytes(tb, tt, agora);
+                            estimador.RegistrarPercentual(pctAtual, agora);
+                            ping.AtualizarSeNecessario();
+
+                            TimeSpan? etaItem = estimador.TempoRestante(agora);
+                            TimeSpan? etaGeral = fila.TempoRestanteGeral(etaItem, agora);
+                            int geral = (indiceZero * 100 + pctAtual) / total;
+
+                            NotificarDetalhe(new ProgressoUpdate
+                            {
+                                EhDownload = true,
+                                PercentualGeral = Math.Max(0, Math.Min(100, geral)),
+                                IndiceItem = indiceHumano,
+                                TotalItens = total,
+                                PercentualItem = pctAtual,
+                                Titulo = item.Titulo,
+                                FaseItem = faseAtual,
+                                BytesBaixados = bytesBaixados,
+                                BytesTotal = bytesTotal,
+                                VelocidadeBytesPorSeg = estimador.VelocidadeBytesPorSeg,
+                                PingMs = ping.UltimoMs,
+                                DecorridoItem = agora,
+                                TempoSemMudanca = estimador.TempoSemMudanca(agora),
+                                TempoRestanteItem = etaItem,
+                                TempoRestanteGeral = etaGeral,
+                                Tentativa = tentativa,
+                                TotalTentativas = MAX_TENTATIVAS
+                            });
+
+                            // Bytes ou fase avancando renovam o prazo de 3 minutos.
+                            return tb + ":" + pctAtual + ":" + (int)p.CurrentUpdateDownloadPhase;
+                        }, job.RequestAbort, controle, TimeSpan.FromMinutes(3), "Download", null);
+
+                        resultado = dl.EndDownload(job);
+                    }
+                    finally { LimparSeConcluido(delegate { return job.IsCompleted; }, job.CleanUp); }
+
+                    RegistrarResultadoDownload(item,
+                        delegate { return update.IsDownloaded; },
+                        delegate
+                        {
+                            var r = resultado.GetUpdateResult(0);
+                            return new ResultadoComItem { Codigo = r.ResultCode, HResult = r.HResult };
+                        }, Log);
+
+                    if (item.Baixado)
+                    {
+                        Log(string.Format("  [download ok] {0} ({1})",
+                            item.Titulo, EstimadorProgresso.FormatarDuracao(relogio.Elapsed)));
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (WindowsUpdateEmAndamentoException) { throw; }
+                catch (TimeoutException ex)
+                {
+                    item.Resultado = "download travou sem progresso (" + ex.Message + ")";
+                    Log(string.Format("  [tempo limite {0}/{1}] {2} — sem avanço por 3 min.",
+                        tentativa, MAX_TENTATIVAS, item.Titulo));
+                }
+                catch (Exception ex)
+                {
+                    item.Resultado = "falha no download: " + Erro(ex);
+                    Log(string.Format("  [erro {0}/{1}] {2} — {3}",
+                        tentativa, MAX_TENTATIVAS, item.Titulo, Erro(ex)));
+                }
+
+                if (tentativa < MAX_TENTATIVAS)
+                {
+                    Log(string.Format("  Repetindo download de {0} em 8 segundos...", item.Titulo));
+                    if (!AguardarCurto(8, controle))
+                        throw new OperationCanceledException("Download interrompido pelo técnico.");
+                }
+            }
+        }
+
+        // Instala cada atualizacao baixada individualmente, mantendo status real,
+        // progresso por item e ETA honesto a cada segundo, sem abortar instalacao ativa.
         public void Instalar(ResultadoBusca busca, ControleExecucao controle)
         {
             IUpdateSession3 s = ObterSessao();
             int total = busca.Baixados;
             RebootNecessario = false;
-            var lote = new List<int>();
+            var normais = new List<int>();
             var exclusivas = new List<int>();
             for (int i = 0; i < busca.Total; i++)
             {
                 if (!busca.Itens[i].Baixado) continue;
-                if ((int)busca.Colecao[i].InstallationBehavior.Impact == 2) exclusivas.Add(i);
-                else lote.Add(i);
+                int impacto = 0;
+                try { impacto = (int)busca.Colecao[i].InstallationBehavior.Impact; } catch { }
+                if (impacto == 2) exclusivas.Add(i);
+                else normais.Add(i);
             }
+
+            var ordem = new List<int>();
+            ordem.AddRange(normais);
+            ordem.AddRange(exclusivas);
+
+            var fila = new EstimadorFila(total);
             int concluidas = 0;
-            if (lote.Count > 0)
+            for (int k = 0; k < ordem.Count; k++)
             {
-                InstalarParte(s, busca, lote, concluidas, total, controle);
-                concluidas += lote.Count;
-            }
-            foreach (int i in exclusivas)
-            {
-                if (RebootNecessario || (controle != null && !controle.Prosseguir())) break;
-                InstalarParte(s, busca, new List<int> { i }, concluidas, total, controle);
+                int idxOriginal = ordem[k];
+                bool ehExclusiva = exclusivas.Contains(idxOriginal);
+                if (controle != null && !controle.Prosseguir()) break;
+                if (ehExclusiva && RebootNecessario) break;
+
+                var relogioItem = Stopwatch.StartNew();
+                bool pedirRebootAntes = InstalarUmItem(s, busca, idxOriginal, concluidas, total, fila, controle);
+                relogioItem.Stop();
+                fila.RegistrarConcluido(relogioItem.Elapsed);
                 concluidas++;
+
+                if (pedirRebootAntes || (ehExclusiva && RebootNecessario)) break;
             }
             foreach (var item in busca.Itens)
                 if (item.Resultado == null) item.Resultado = "pendente (instalação não iniciada)";
         }
 
-        void InstalarParte(IUpdateSession3 s, ResultadoBusca busca, List<int> indices,
-            int jaConcluidas, int total, ControleExecucao controle)
+        bool InstalarUmItem(IUpdateSession3 s, ResultadoBusca busca, int idxOriginal,
+            int jaConcluidas, int total, EstimadorFila fila, ControleExecucao controle)
         {
-            if (controle != null && !controle.Prosseguir()) return;
+            if (controle != null && !controle.Prosseguir()) return false;
+            ItemUpdate item = busca.Itens[idxOriginal];
+            int indiceHumano = jaConcluidas + 1;
+            var estimador = new EstimadorProgresso();
+            var relogio = Stopwatch.StartNew();
+
             try
             {
-                var col = NovaColecao();
-                foreach (int i in indices) col.Add(busca.Colecao[i]);
                 IUpdateInstaller inst = s.CreateUpdateInstaller();
                 if (inst.IsBusy) throw new WindowsUpdateEmAndamentoException(
                     "Outra instalação do Windows Update está em andamento. Aguarde sua conclusão antes de retomar.");
-                if (inst.RebootRequiredBeforeInstallation) { RebootNecessario = true; return; }
+                if (inst.RebootRequiredBeforeInstallation)
+                {
+                    RebootNecessario = true;
+                    Log("O Windows exige reinicialização antes de instalar as atualizações restantes.");
+                    return true;
+                }
+
+                Log(string.Format("[{0}/{1}] Instalando: {2}", indiceHumano, total, item.Titulo));
+                var col = NovaColecao();
+                col.Add(busca.Colecao[idxOriginal]);
                 inst.Updates = col;
                 inst.AllowSourcePrompts = false;
                 var inst2 = inst as IUpdateInstaller2;
                 if (inst2 != null) inst2.ForceQuiet = true;
+
                 IInstallationJob job = inst.BeginInstall(new CallbackInstalacao(), new CallbackFim(), null);
                 IInstallationResult resultado;
                 try
@@ -253,34 +467,76 @@ namespace AutoInstall
                     Esperar(delegate { return job.IsCompleted; }, delegate
                     {
                         IInstallationProgress p = job.GetProgress();
-                        int k = p.CurrentUpdateIndex;
-                        NotificarProgressoInstalacao(busca, indices, jaConcluidas, total,
-                            k, p.PercentComplete, p.CurrentUpdatePercentComplete, AoProgredirInstalacao);
-                        return k + ":" + p.PercentComplete + ":" + p.CurrentUpdatePercentComplete;
-                    }, null, null, TimeSpan.Zero, "Instalação"); // Nunca aborta uma instalacao ativa.
+                        TimeSpan agora = relogio.Elapsed;
+                        int pctItem = Math.Max(0, Math.Min(100, p.CurrentUpdatePercentComplete));
+                        estimador.RegistrarPercentual(pctItem, agora);
+                        ping.AtualizarSeNecessario();
+
+                        TimeSpan? etaItem = estimador.TempoRestante(agora);
+                        TimeSpan? etaGeral = fila.TempoRestanteGeral(etaItem, agora);
+                        int geral = total > 0 ? (jaConcluidas * 100 + pctItem) / total : 100;
+
+                        NotificarDetalhe(new ProgressoUpdate
+                        {
+                            EhDownload = false,
+                            PercentualGeral = Math.Max(0, Math.Min(100, geral)),
+                            IndiceItem = indiceHumano,
+                            TotalItens = total,
+                            PercentualItem = pctItem,
+                            Titulo = item.Titulo,
+                            FaseItem = DescreverFaseInstalacao(pctItem),
+                            PingMs = ping.UltimoMs,
+                            DecorridoItem = agora,
+                            TempoSemMudanca = estimador.TempoSemMudanca(agora),
+                            TempoRestanteItem = etaItem,
+                            TempoRestanteGeral = etaGeral,
+                            Tentativa = 1,
+                            TotalTentativas = 1
+                        });
+
+                        return pctItem.ToString();
+                    }, null, null, TimeSpan.Zero, "Instalação", null); // Nunca aborta uma instalacao ativa.
+
                     resultado = inst.EndInstall(job);
                 }
                 finally { LimparSeConcluido(delegate { return job.IsCompleted; }, job.CleanUp); }
 
-                for (int k = 0; k < indices.Count; k++)
-                {
-                    int indice = k;
-                    RegistrarResultadoInstalacao(busca.Itens[indices[indice]],
-                        delegate
-                        {
-                            var r = resultado.GetUpdateResult(indice);
-                            return new ResultadoComItem { Codigo = r.ResultCode, HResult = r.HResult };
-                        }, Log);
-                }
+                RegistrarResultadoInstalacao(item,
+                    delegate
+                    {
+                        var r = resultado.GetUpdateResult(0);
+                        return new ResultadoComItem { Codigo = r.ResultCode, HResult = r.HResult };
+                    }, Log);
+                Log(string.Format("  Tempo desta atualização: {0}", EstimadorProgresso.FormatarDuracao(relogio.Elapsed)));
+
                 if (resultado.RebootRequired) RebootNecessario = true;
             }
             catch (WindowsUpdateEmAndamentoException) { throw; }
             catch (Exception ex)
             {
-                foreach (int i in indices)
-                    if (busca.Itens[i].Resultado == null) busca.Itens[i].Resultado = "falhou: " + Erro(ex);
-                Log("Falha na instalação: " + Erro(ex));
+                if (item.Resultado == null) item.Resultado = "falhou: " + Erro(ex);
+                Log("Falha na instalação de " + item.Titulo + ": " + Erro(ex));
             }
+            return false;
+        }
+
+        void NotificarDetalhe(ProgressoUpdate p)
+        {
+            if (AoProgressoDetalhado != null) AoProgressoDetalhado(p);
+            if (p.EhDownload && AoProgredirDownload != null)
+                AoProgredirDownload(p.PercentualGeral, p.IndiceItem, p.PercentualItem, p.Titulo);
+            else if (!p.EhDownload && AoProgredirInstalacao != null)
+                AoProgredirInstalacao(p.PercentualGeral, p.IndiceItem, p.PercentualItem, p.Titulo);
+        }
+
+        static bool AguardarCurto(int segundos, ControleExecucao controle)
+        {
+            for (int i = 0; i < segundos * 4; i++)
+            {
+                if (controle != null && controle.Parando) return false;
+                Thread.Sleep(250);
+            }
+            return true;
         }
 
         internal static void NotificarProgressoInstalacao(ResultadoBusca busca, List<int> indices,
@@ -298,10 +554,14 @@ namespace AutoInstall
         }
 
         void Esperar(Func<bool> concluido, Func<string> progresso, Action abortar,
-            ControleExecucao controle, TimeSpan limite, string operacao)
+            ControleExecucao controle, TimeSpan limite, string operacao,
+            Action<TimeSpan, TimeSpan> aoTick)
         {
-            try { EsperaWindowsUpdate.Aguardar(concluido, progresso, abortar, controle, limite,
-                AoAguardar, Log, operacao); }
+            try
+            {
+                EsperaWindowsUpdate.AguardarComTick(concluido, progresso, abortar, controle, limite,
+                    AoAguardar, Log, operacao, aoTick);
+            }
             catch (TimeoutException) { throw; }
             catch (OperationCanceledException) { throw; }
             catch (WindowsUpdateEmAndamentoException) { throw; }
