@@ -659,21 +659,28 @@ namespace AutoInstall
 
             if (!await Ponto()) return false;
 
-            // Download com percentual real
-            telaProg.Etapa(string.Format("Baixando {0} atualização(ões)...", busca.Total));
+            // Download item a item com ping, velocidade e ETA reais
+            telaProg.Etapa(string.Format("Baixando {0} atualização(ões), uma por vez...", busca.Total));
+            atualizador.AoProgressoDetalhado = delegate(ProgressoUpdate p)
+            {
+                AtualizarUiWindowsUpdate(p);
+            };
             atualizador.AoProgredirDownload = delegate(int geral, int idx, int pctItem, string titulo)
             {
-                telaProg.Progresso(geral, string.Format("Baixando {0} de {1} ({2}% desta) — {3}",
-                    idx, busca.Total, pctItem, Curto(titulo)));
+                if (atualizador.AoProgressoDetalhado == null)
+                    telaProg.Progresso(geral, string.Format("Baixando {0} de {1} ({2}% desta) — {3}",
+                        idx, busca.Total, pctItem, Curto(titulo)));
             };
             if (!await TentarUpdate(delegate
                 { return Task.Run(delegate { atualizador.Baixar(busca, controle); }); }, "Download", log))
             {
+                telaProg.LimparItem();
                 if (controle.Parando) return false;
                 estado.Fase = Depois("updates");
                 estado.Salvar();
                 return true;
             }
+            telaProg.LimparItem();
             if (controle.Parando) { await Interromper(); return false; }
             string resumoDownload = string.Format("Download: {0} de {1} atualização(ões) prontas para instalar.",
                 busca.Baixados, busca.Total);
@@ -683,16 +690,18 @@ namespace AutoInstall
 
             if (!await Ponto()) return false;
 
-            // Instalacao com percentual real (nunca abortada no meio)
-            telaProg.Etapa(string.Format("Instalando {0} atualização(ões) baixadas...", busca.Baixados));
+            // Instalacao item a item com status e tempo estimado reais (nunca abortada no meio)
+            telaProg.Etapa(string.Format("Instalando {0} atualização(ões) baixadas, uma por vez...", busca.Baixados));
             telaProg.Progresso(0, "");
             atualizador.AoProgredirInstalacao = delegate(int geral, int idx, int pctItem, string titulo)
             {
-                telaProg.Progresso(geral, string.Format("Instalando {0} de {1} ({2}% desta) — {3}",
-                    idx, busca.Baixados, pctItem, Curto(titulo)));
+                if (atualizador.AoProgressoDetalhado == null)
+                    telaProg.Progresso(geral, string.Format("Instalando {0} de {1} ({2}% desta) — {3}",
+                        idx, busca.Baixados, pctItem, Curto(titulo)));
             };
             if (busca.Baixados > 0)
                 await Task.Run(delegate { atualizador.Instalar(busca, controle); });
+            telaProg.LimparItem();
             telaProg.Progresso(busca.Baixados > 0 ? busca.Instalados * 100 / busca.Baixados : 0,
                 string.Format("Instaladas: {0} de {1} atualização(ões) baixadas.", busca.Instalados, busca.Baixados));
             log("Instalação desta rodada concluída.");
@@ -800,32 +809,56 @@ namespace AutoInstall
             // por exemplo) nao e reinstalado.
             var feitos = new List<string>();
             foreach (AppInstalado a in estado.Apps) feitos.Add(a.Id);
+            var estFila = new EstimadorFila(lista.Count);
+            var pingApps = new MedidorPing();
+            pingApps.AtualizarSeNecessario();
 
             for (int i = 0; i < lista.Count; i++)
             {
                 if (!await Ponto()) return;
                 AppCatalogo alvo = lista[i];
-                if (feitos.Contains(alvo.Chave)) continue;
+                if (feitos.Contains(alvo.Chave))
+                {
+                    estFila.RegistrarConcluido(TimeSpan.Zero);
+                    continue;
+                }
 
                 string discoAlvo = estado.ObterDisco(alvo.Chave);
                 int indice = i;
+                var swApp = Stopwatch.StartNew();
+                pingApps.AtualizarSeNecessario();
+
+                telaProg.Contagens(string.Format("{0} de {1} programas   ·   {2}",
+                    i + 1, lista.Count, pingApps.Texto()));
                 telaProg.Etapa(string.Format("Instalando {0} de {1}: {2}{3}",
                     i + 1, lista.Count, alvo.Nome, discoAlvo == "C" ? "" : " (disco " + discoAlvo + ":)"));
                 telaProg.Progresso((int)(i * 100.0 / lista.Count), alvo.Nome + " — " + alvo.Vias);
+                telaProg.ProgressoItem(0, Curto(alvo.Nome) + ": iniciando (0%)");
 
                 AppInstalado app = await Task.Run(delegate
                 {
                     return instalador.Instalar(alvo, discoAlvo, log, delegate(int pctApp, string detalhe)
                     {
+                        pingApps.AtualizarSeNecessario();
                         int geral = (int)((indice + pctApp / 100.0) * 100.0 / lista.Count);
+                        TimeSpan? etaGeral = estFila.TempoRestanteGeral(null, swApp.Elapsed);
+                        string cont = string.Format("{0} de {1} programas   ·   {2}",
+                            indice + 1, lista.Count, pingApps.Texto());
+                        if (etaGeral.HasValue)
+                            cont += "   ·   Fila ~" + EstimadorProgresso.FormatarDuracao(etaGeral.Value);
+                        telaProg.Contagens(cont);
                         telaProg.Progresso(geral, detalhe == null
                             ? string.Format("{0}: {1}%", alvo.Nome, pctApp) : detalhe);
+                        telaProg.ProgressoItem(pctApp, string.Format("{0}: {1}%", Curto(alvo.Nome), pctApp));
                     });
                 });
+                swApp.Stop();
+                estFila.RegistrarConcluido(swApp.Elapsed);
                 estado.Apps.Add(app);
                 estado.Salvar();
             }
 
+            telaProg.LimparItem();
             telaProg.Progresso(100, "Programas concluídos.");
         }
 
@@ -834,17 +867,36 @@ namespace AutoInstall
             telaProg.Fase("Atualizando tudo o que já está instalado");
             telaProg.Contagens("Apps da Microsoft Store + programas comuns (winget)");
 
-            // 1) Apps da Microsoft Store — mesma ação do botão "Atualizar todos"
-            //    da Loja (o winget não cobre bem os apps UWP).
+            // 1) Apps da Microsoft Store — acompanhamento item a item com
+            //    velocidade, ETA, retomada de pausados e anti-travamento.
             telaProg.Etapa("Atualizando os apps da Microsoft Store...");
-            telaProg.Progresso(0, "");
+            telaProg.Progresso(0, "Consultando catálogo da Microsoft Store...");
             var loja = new LojaMicrosoft();
             loja.AoLogar = log;
+            loja.AoProgressoDetalhado = delegate(ProgressoLoja p)
+            {
+                string cont = string.Format("Microsoft Store: {0} de {1} concluído(s)   ·   {2}",
+                    p.Concluidos, Math.Max(p.Total, p.Concluidos), MedidorPing.FormatarPing(p.PingMs));
+                if (p.TempoRestanteGeral.HasValue)
+                    cont += "   ·   Restante geral ~" + EstimadorProgresso.FormatarDuracao(p.TempoRestanteGeral.Value);
+                telaProg.Contagens(cont);
+
+                int atual = Math.Min(p.Concluidos + 1, Math.Max(1, p.Total));
+                string tent = p.Tentativa > 1 ? string.Format(" (tentativa {0}/2)", p.Tentativa) : "";
+                telaProg.Etapa(string.Format("Microsoft Store ({0} de {1}): {2}{3}",
+                    atual, Math.Max(1, p.Total), Curto(p.NomeItem), tent));
+                telaProg.ProgressoItem(p.PercentualItem,
+                    string.Format("{0}: {1}%", p.EstadoItem, p.PercentualItem));
+                telaProg.Progresso(p.PercentualGeral,
+                    LojaMicrosoft.FormatarDetalhe(p) + " · " + EstimadorProgresso.FormatarRelogio(p.DecorridoItem));
+            };
             loja.AoProgredir = delegate(int pct, string detalhe)
             {
-                telaProg.Progresso(pct, detalhe);
+                if (loja.AoProgressoDetalhado == null || pct == 100)
+                    telaProg.Progresso(pct, detalhe);
             };
             bool lojaOk = await Task.Run(delegate { return loja.Atualizar(estado, controle); });
+            telaProg.LimparItem();
             if (!lojaOk)
             {
                 log("Não consegui acionar a atualização automática da Loja; abrindo a página " +
@@ -855,9 +907,9 @@ namespace AutoInstall
 
             if (!await Ponto()) return;
 
-            // 2) Programas comuns via winget, pacote a pacote, com conferência final
+            // 2) Programas comuns via winget, pacote a pacote, com status detalhado e anti-travamento
             telaProg.Etapa("Atualizando os programas pelo winget, um pacote por vez...");
-            telaProg.Progresso(0, "");
+            telaProg.Progresso(0, "Consultando atualizações pendentes no winget...");
 
             InstaladorApps instalador = Instalador();
             bool temWinget = instalador.TemWinget;
@@ -867,9 +919,9 @@ namespace AutoInstall
             {
                 await Task.Run(delegate
                 {
-                    instalador.AtualizarTudo(estado, log, delegate(int pct)
+                    instalador.AtualizarTudo(estado, log, delegate(ProgressoPacote p)
                     {
-                        telaProg.Progresso(pct, null);
+                        AtualizarUiPacoteWinget(p);
                     }, controle);
                 });
             }
@@ -878,14 +930,92 @@ namespace AutoInstall
                 log("winget indisponível — atualização geral de aplicativos pulada.");
             }
 
-            telaProg.Progresso(100, "");
+            telaProg.LimparItem();
+            telaProg.Progresso(100, "Atualização geral concluída.");
+        }
+
+        void AtualizarUiWindowsUpdate(ProgressoUpdate p)
+        {
+            string cont = string.Format("Item {0} de {1}   ·   {2}",
+                p.IndiceItem, Math.Max(1, p.TotalItens), MedidorPing.FormatarPing(p.PingMs));
+            if (p.TempoRestanteGeral.HasValue)
+                cont += "   ·   Restante geral ~" + EstimadorProgresso.FormatarDuracao(p.TempoRestanteGeral.Value);
+            telaProg.Contagens(cont);
+
+            string acao = p.EhDownload ? "Baixando" : "Instalando";
+            string tent = p.TotalTentativas > 1 && p.Tentativa > 1
+                ? string.Format(" (tentativa {0}/{1})", p.Tentativa, p.TotalTentativas)
+                : "";
+            telaProg.Etapa(string.Format("{0} {1} de {2}{3} — {4}",
+                acao, p.IndiceItem, Math.Max(1, p.TotalItens), tent, Curto(p.Titulo)));
+            telaProg.ProgressoItem(p.PercentualItem,
+                string.Format("{0}: {1}%", p.FaseItem, p.PercentualItem));
+
+            var detalhes = new List<string>();
+            if (p.EhDownload && p.BytesTotal > 0)
+            {
+                string vel = EstimadorProgresso.FormatarVelocidade(p.VelocidadeBytesPorSeg);
+                detalhes.Add(string.Format("{0} / {1}{2}",
+                    EstimadorProgresso.FormatarBytes(p.BytesBaixados),
+                    EstimadorProgresso.FormatarBytes(p.BytesTotal),
+                    vel.Length > 0 ? " · " + vel : ""));
+            }
+            else
+            {
+                detalhes.Add(string.Format("{0} ({1}%)", p.FaseItem, p.PercentualItem));
+            }
+            detalhes.Add(EstimadorProgresso.FormatarEta(p.TempoRestanteItem, p.TempoSemMudanca));
+            detalhes.Add(EstimadorProgresso.FormatarRelogio(p.DecorridoItem));
+            telaProg.Progresso(p.PercentualGeral, string.Join(" · ", detalhes.ToArray()));
+        }
+
+        void AtualizarUiPacoteWinget(ProgressoPacote p)
+        {
+            if (p.TotalItens <= 0)
+            {
+                telaProg.Contagens("Programas comuns (winget)   ·   " + MedidorPing.FormatarPing(p.PingMs));
+                telaProg.Progresso(0, string.Format("{0}... ({1})",
+                    p.FaseItem, EstimadorProgresso.FormatarRelogio(p.DecorridoItem)));
+                return;
+            }
+
+            string cont = string.Format("Programas (winget): {0} de {1}   ·   {2}",
+                p.IndiceItem, p.TotalItens, MedidorPing.FormatarPing(p.PingMs));
+            if (p.TempoRestanteGeral.HasValue)
+                cont += "   ·   Restante geral ~" + EstimadorProgresso.FormatarDuracao(p.TempoRestanteGeral.Value);
+            telaProg.Contagens(cont);
+
+            string sub = string.IsNullOrEmpty(p.Subtitulo) ? "" : " (" + p.Subtitulo + ")";
+            telaProg.Etapa(string.Format("Atualizando {0} de {1}: {2}{3}",
+                p.IndiceItem, p.TotalItens, Curto(p.NomeItem), sub));
+            telaProg.ProgressoItem(p.PercentualItem,
+                string.Format("{0}: {1}%", p.FaseItem, p.PercentualItem));
+
+            var detalhes = new List<string>();
+            if (p.BytesTotal > 0 && p.FaseItem == "Baixando")
+            {
+                string vel = EstimadorProgresso.FormatarVelocidade(p.VelocidadeBytesPorSeg);
+                detalhes.Add(string.Format("{0} / {1}{2}",
+                    EstimadorProgresso.FormatarBytes(p.BytesBaixados),
+                    EstimadorProgresso.FormatarBytes(p.BytesTotal),
+                    vel.Length > 0 ? " · " + vel : ""));
+            }
+            else
+            {
+                detalhes.Add(string.Format("{0} ({1}%)", p.FaseItem, p.PercentualItem));
+            }
+            detalhes.Add(EstimadorProgresso.FormatarEta(p.TempoRestanteItem, p.TempoSemMudanca));
+            detalhes.Add(EstimadorProgresso.FormatarRelogio(p.DecorridoItem));
+            telaProg.Progresso(p.PercentualGeral, string.Join(" · ", detalhes.ToArray()));
         }
 
         async Task Finalizar(Action<string> log)
         {
             telaProg.Fase("Finalizando");
+            telaProg.LimparItem();
             telaProg.Etapa(estado.ModoOusado
-                ? "Mantendo o desempenho máximo e configurando o protetor de tela..."
+                ? "Mantendo o desempenho máximo e configurando o monitor para desligar em " +
+                  Energia.MINUTOS_MONITOR_OUSADO + " min..."
                 : "Restaurando o plano de energia recomendado...");
             await Task.Run(delegate { AplicarEnergiaFinal(log); });
             TarefaInicio.Remover();
@@ -902,6 +1032,7 @@ namespace AutoInstall
             if (jaInterrompeu) return;
             jaInterrompeu = true;
             telaProg.Fase("Interrompendo");
+            telaProg.LimparItem();
             telaProg.Etapa("Restaurando o plano de energia e encerrando com segurança...");
             estado.Interrompido = true;
             estado.Salvar();
@@ -920,8 +1051,7 @@ namespace AutoInstall
         {
             if (estado.ModoOusado)
             {
-                Energia.ManterMaximo(estado, log);
-                estado.ProtetorConfigurado = ProtetorTela.Configurar(log);
+                estado.ProtetorConfigurado = Energia.ManterMaximo(estado, log);
             }
             else
             {
@@ -966,22 +1096,28 @@ namespace AutoInstall
             telaProg.Log("Catálogos atualizados — os manifestos agora são os mais recentes. (simulação)");
 
             telaProg.Fase("Windows Update — verificação 1 (PRÉVIA)");
-            telaProg.Contagens("Atualizações encontradas: 7   ·   Opcionais/drivers: 3");
-            telaProg.Etapa("Baixando 7 atualização(ões)... (simulação — nada é executado)");
+            telaProg.Contagens("Item 1 de 7   ·   Ping Microsoft: 18 ms   ·   Restante geral ~2m 10s");
+            telaProg.Etapa("Baixando 1 de 7 — Atualização Cumulativa para Windows 11 (simulação)");
             for (int p = 0; p <= 100; p += 4)
             {
-                telaProg.Progresso(p, string.Format("Baixando {0} de 7 ({1}% desta) — Atualização de exemplo",
-                    1 + p * 6 / 100, p));
+                int idx = 1 + p * 6 / 100;
+                int pctItem = (p * 7) % 100;
+                telaProg.ProgressoItem(pctItem, string.Format("Baixando: {0}%", pctItem));
+                telaProg.Progresso(p, string.Format("{0:0.0} MB / 240,0 MB · 14,2 MB/s · restante ~{1}s · 00:00:{2:00}",
+                    pctItem * 2.4, Math.Max(1, (100 - pctItem) / 4), p / 2));
                 await Task.Delay(20);
             }
             telaProg.Log("Download de todas as atualizações concluído. (simulação)");
-            telaProg.Etapa("Instalando 7 atualização(ões)... (simulação)");
+            telaProg.Etapa("Instalando 1 de 7 — Atualização Cumulativa para Windows 11 (simulação)");
             for (int p = 0; p <= 100; p += 4)
             {
-                telaProg.Progresso(p, string.Format("Instalando {0} de 7 ({1}% desta) — Atualização de exemplo",
-                    1 + p * 6 / 100, p));
+                int pctItem = (p * 7) % 100;
+                telaProg.ProgressoItem(pctItem, string.Format("Instalando: {0}%", pctItem));
+                telaProg.Progresso(p, string.Format("Instalando ({0}%) · restante ~{1}s · 00:00:{2:00}",
+                    pctItem, Math.Max(1, (100 - pctItem) / 3), p / 2));
                 await Task.Delay(20);
             }
+            telaProg.LimparItem();
 
             var fake = new Estado();
             fake.InicioEm = DateTime.Now.ToString("dd/MM/yyyy HH:mm");

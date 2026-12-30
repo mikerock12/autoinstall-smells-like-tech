@@ -18,20 +18,25 @@ O técnico escolhe o que deseja executar em uma única tela e o programa cuida d
 - retomada do ponto salvo após o logon;
 - novas rodadas até não restarem atualizações ou atingir o limite de segurança.
 
-A busca é assíncrona, cancelável e tem limite de 10 minutos por tentativa.
-Downloads são cancelados após 15 minutos sem avanço dos bytes recebidos.
-Busca e download têm até três tentativas em caso de exceção ou timeout, sempre
-aguardando a confirmação do cancelamento antes de repetir. A conclusão e o
-progresso são consultados diretamente no agente, sem depender da entrega dos
-callbacks COM. A cada 30 segundos a tela mostra a etapa em andamento e o tempo
-decorrido. Essa espera normal não é registrada como erro nem repetida no log.
+A busca é assíncrona, cancelável e tem limite de 6 minutos por tentativa, com
+atualização a cada segundo mostrando o tempo decorrido e o **ping real com os
+servidores da Microsoft**. Na versão **2.9.0**, tanto o download quanto a
+instalação percorrem as atualizações **uma por vez** (item a item), exibindo na
+tela:
 
-Instalações em andamento são aguardadas sem encerramento forçado. Se o agente
-não confirmar o cancelamento em 60 segundos ou a comunicação com uma operação
-ativa for perdida, as etapas seguintes ficam suspensas e o estado é preservado.
-Falhas entram no relatório; um erro de consulta não significa que o Windows está
-atualizado. Reinícios ocorrem somente quando solicitados pelo agente, com limite
-de oito rodadas/reinicializações.
+- barra geral e barra individual do item em andamento;
+- **ping em tempo real** até os servidores da Microsoft (`download.windowsupdate.com` / `fe2.update.microsoft.com`);
+- **velocidade real de download** (MB/s ou KB/s) e bytes baixados/total;
+- **status real da fase** (inicializando, baixando, verificando integridade, preparando instalação, instalando) e **tempo estimado (ETA)** individual e geral, sem exibir estimativas falsas quando uma etapa está processando internamente.
+
+Cada item baixado tem até **3 tentativas** com limite de **3 minutos sem avanço**
+de bytes; uma atualização com problema não derruba nem trava o restante da fila.
+Instalações em andamento continuam sendo aguardadas sem encerramento forçado. Se
+o agente não confirmar o cancelamento em 60 segundos ou a comunicação com uma
+operação ativa for perdida, as etapas seguintes ficam suspensas e o estado é
+preservado. Falhas entram no relatório; um erro de consulta não significa que o
+Windows está atualizado. Reinícios ocorrem somente quando solicitados pelo
+agente, com limite de oito rodadas/reinicializações.
 
 Na versão 2.4.1, a ausência de metadados de um item (`0x80248007`) não repete
 nem descarta o download inteiro. A confirmação e o resultado detalhado são
@@ -149,11 +154,23 @@ BlueStacks.
 `tools/bancada-jogos.ps1` instala itens de verdade pelo código do AutoInstall e só
 deve rodar em máquina descartável; o workflow **Bancada** faz isso no GitHub.
 
-### Atualização do software instalado (versão 2.7.0)
+### Atualização do software instalado e anti-travamento (versões 2.7.0 e 2.9.0)
 
-- aplicativos da Microsoft Store pela mesma via do botão **Atualizar todos** da Loja;
+- aplicativos da Microsoft Store pela mesma via do botão **Atualizar todos** da Loja,
+  agora com acompanhamento **item a item** (nome do app, estado real como *Baixando*,
+  *Instalando*, *Aguardando na fila*, bytes/velocidade, barra individual, tempo
+  estimado e ping Microsoft). Itens pausados pela Loja são retomados automaticamente;
+  itens presos sem avanço são cancelados e reenviados até 2 vezes (90s preso sozinho
+  em *Aguardando na fila* ou 180s sem avanço em download/instalação), e se persistirem
+  travados são registrados e pulados para que um único pacote nunca prenda a fila por
+  meia hora;
 - programas de desktop pelo winget, **um pacote por vez**, pelo id exato e pela
-  origem (`winget upgrade --id <id> --exact --source <origem>`).
+  origem (`winget upgrade --id <id> --exact --source <origem>`), também com barra
+  individual, fase atual, velocidade de download, ETA e vigilância contra travamentos
+  (encerra e tenta novamente caso um instalador ou download fique sem atividade).
+- downloads diretos (site oficial e releases do GitHub) também exibem velocidade e
+  ETA em tempo real e contam com watchdog de 90s sem recebimento de bytes com até
+  3 tentativas automáticas.
 
 A lista de pendências vem de `winget list --upgrade-available --include-unknown`
 e é lida pelas colunas do cabeçalho (português ou inglês); nomes com caracteres
@@ -185,23 +202,18 @@ total anunciado diferente do lido ou erro do winget), o AutoInstall usa o
 `winget upgrade --all --include-unknown` uma única vez e não declara "tudo em
 dia" a partir de uma lista que não entendeu.
 
-### Como a máquina fica no fim
+### Como a máquina fica no fim (versão 2.9.0)
 
 Opção **"Sou ousado"**, marcada por padrão:
 
 | | Marcado | Desmarcado |
 | --- | --- | --- |
-| Plano de energia | Desempenho máximo permanente: nada desliga, suspende ou hiberna | Equilibrado (padrão do Windows) |
-| Protetor de tela | Faixas em 15 minutos | não altera |
+| Plano de energia | Desempenho máximo permanente: discos, suspensão e hibernação nunca desligam | Equilibrado (padrão do Windows) |
+| Monitor | Desliga **apenas o monitor** após 15 minutos de inatividade (sem protetor de tela) | Padrão do plano Equilibrado |
 
-O protetor existe por causa do plano: com a tela ligada para sempre, imagem
-parada por horas marca o monitor. Ele resolve isso sem devolver a máquina ao
-modo que desliga e suspende tudo.
-
-A configuração do protetor é gravada no perfil de quem executou **e** nos
-perfis reais carregados em `HKEY_USERS`. O programa roda elevado; quando a
-elevação vem de uma conta de administrador diferente da que usa o computador,
-só o `HKEY_CURRENT_USER` não bastaria.
+Desligar apenas o monitor em 15 minutos mantém o computador em desempenho máximo
+o tempo todo, preserva a vida útil dos monitores (evitando desgaste e *burn-in*)
+e economiza energia elétrica sem suspender nem hibernar a máquina.
 
 ## Stack
 
@@ -229,7 +241,7 @@ Escolha
        retoma do estado salvo
              │
              ▼
-    energia e protetor de tela
+    energia (monitor 15 min)
              │
              ▼
           relatório

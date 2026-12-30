@@ -83,6 +83,30 @@ correção. As causas externas de um download realmente malsucedido continuam
 exigindo diagnóstico no Windows; a alteração corrige o tratamento dos resultados
 parciais pela aplicação.
 
+## Progresso item a item, ping, velocidade e ETA (2.9.0)
+
+Em lotes grandes do Windows Update, baixar e instalar todas as atualizações de
+uma única vez fazia a tela parecer parada por muitos minutos sempre que uma
+atualização específica demorava ou ficava sem resposta.
+
+Na versão 2.9.0:
+
+- **Busca** monitora o agente com atualizações a cada segundo exibindo o tempo
+  decorrido e o **ping real até os servidores da Microsoft** (TCP 443 para
+  `download.windowsupdate.com` / `fe2.update.microsoft.com`, com fallback ICMP),
+  com limite de 6 minutos por tentativa.
+- **Download** percorre cada atualização **individualmente** (pulando as que já
+  estão em cache), com até 3 tentativas por item e limite de 3 minutos sem avanço
+  de bytes. Exibe barra geral, barra do item atual, fase real (`Inicializando`,
+  `Baixando`, `Verificando integridade`), MB baixados/total, velocidade em MB/s
+  (janela móvel de 10 segundos), ping Microsoft e tempo estimado (ETA) individual
+  e geral. Uma falha em um item não bloqueia os demais.
+- **Instalação** também percorre as atualizações baixadas **uma por vez**
+  (comuns primeiro, exclusivas em seguida), verificando
+  `RebootRequiredBeforeInstallation` e atualizando a cada segundo o percentual
+  real, a fase, o ping e o ETA, mantendo a regra de nunca encerrar à força uma
+  instalação ativa do Windows Update.
+
 ## Verificação automatizada
 
 Além dos cenários anteriores, os testes reproduzem `0x80248007` na leitura do

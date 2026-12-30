@@ -13,13 +13,31 @@ namespace AutoInstall
         const string GUID_ALTO = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";          // Alto Desempenho
         const string GUID_EQUILIBRADO = "381b4222-f694-41f0-9685-ff5bb260df2e";   // Equilibrado (recomendado)
 
-        // Tudo em 0 = nunca desligar, na tomada e na bateria.
+        public const int MINUTOS_MONITOR_OUSADO = 15;
+
+        // Tudo em 0 = nunca desligar, na tomada e na bateria (usado durante o processo).
         static readonly string[] AJUSTES_SEM_DESLIGAR = {
             "/change monitor-timeout-ac 0",   "/change monitor-timeout-dc 0",
             "/change disk-timeout-ac 0",      "/change disk-timeout-dc 0",
             "/change standby-timeout-ac 0",   "/change standby-timeout-dc 0",
             "/change hibernate-timeout-ac 0", "/change hibernate-timeout-dc 0"
         };
+
+        // Modo "Sou ousado": desempenho maximo permanente (discos, suspensao e
+        // hibernacao = nunca), desligando APENAS o monitor apos 15 minutos para
+        // preservar a vida util da tela e economizar energia eletrica.
+        static readonly string[] AJUSTES_MODO_OUSADO = {
+            "/change monitor-timeout-ac " + MINUTOS_MONITOR_OUSADO,
+            "/change monitor-timeout-dc " + MINUTOS_MONITOR_OUSADO,
+            "/change disk-timeout-ac 0",      "/change disk-timeout-dc 0",
+            "/change standby-timeout-ac 0",   "/change standby-timeout-dc 0",
+            "/change hibernate-timeout-ac 0", "/change hibernate-timeout-dc 0"
+        };
+
+        public static string[] AjustesModoOusado()
+        {
+            return (string[])AJUSTES_MODO_OUSADO.Clone();
+        }
 
         static readonly Regex RxGuid = new Regex(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
@@ -58,24 +76,34 @@ namespace AutoInstall
             log("Tela, discos, suspensão e hibernação configurados para NUNCA desligar (temporário).");
         }
 
-        // Modo "Sou ousado": o plano de desempenho maximo FICA na maquina.
-        // O plano temporario perde o "(temporario)" do nome, os timeouts sao
-        // reforcados (o Windows Update mexe neles ao longo do processo) e nada
-        // e apagado.
-        public static void ManterMaximo(Estado estado, Action<string> log)
+        // Modo "Sou ousado": o plano de desempenho maximo FICA na maquina,
+        // mantendo discos, suspensao e hibernacao em NUNCA, mas desligando
+        // apenas o monitor apos 15 minutos (preserva a tela e economiza energia).
+        public static bool ManterMaximo(Estado estado, Action<string> log)
         {
             if (!string.IsNullOrEmpty(estado.PlanoUltra))
             {
                 Executor.Rodar("powercfg.exe", "/changename " + estado.PlanoUltra +
                     " \"Smells Like Tech - Desempenho Total\"" +
-                    " \"Plano de desempenho máximo aplicado pelo AutoInstall: tela, discos," +
-                    " suspensão e hibernação nunca desligam. Trocar em Opções de Energia.\"");
+                    " \"Plano de desempenho máximo aplicado pelo AutoInstall: discos, suspensão e" +
+                    " hibernação nunca desligam; apenas o monitor desliga após " + MINUTOS_MONITOR_OUSADO +
+                    " minutos. Trocar em Opções de Energia.\"");
                 // Os /change abaixo valem para o plano ATIVO: garante que e ele.
                 Executor.Rodar("powercfg.exe", "/setactive " + estado.PlanoUltra);
             }
 
-            foreach (string a in AJUSTES_SEM_DESLIGAR) Executor.Rodar("powercfg.exe", a);
-            log("Plano de energia de desempenho máximo mantido: nada desliga, suspende ou hiberna.");
+            bool monitorOk = true;
+            foreach (string a in AJUSTES_MODO_OUSADO)
+            {
+                var r = Executor.Rodar("powercfg.exe", a);
+                if (a.StartsWith("/change monitor-timeout-ac") && !r.Ok) monitorOk = false;
+            }
+            if (monitorOk)
+                log("Plano de energia de desempenho máximo mantido: discos, suspensão e hibernação nunca desligam; apenas o monitor desliga após " +
+                    MINUTOS_MONITOR_OUSADO + " minutos.");
+            else
+                log("Plano de desempenho máximo mantido, mas não consegui confirmar o tempo de desligamento do monitor.");
+            return monitorOk;
         }
 
         public static void Restaurar(Estado estado, Action<string> log)

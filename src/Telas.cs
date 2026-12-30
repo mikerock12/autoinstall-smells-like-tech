@@ -15,6 +15,7 @@ namespace AutoInstall
         readonly Label lblEtapa;
         readonly Label lblDetalhe;
         readonly BarraProgresso barra;
+        readonly BarraProgresso barraItem;
         readonly TextBox caixaLog;
         readonly Button btnPausar;
         readonly Button btnParar;
@@ -62,6 +63,12 @@ namespace AutoInstall
             barra = new BarraProgresso();
             Controls.Add(barra);
 
+            barraItem = new BarraProgresso();
+            barraItem.Height = 20;
+            barraItem.CorFrente = Color.FromArgb(204, 108, 22);
+            barraItem.Visible = false;
+            Controls.Add(barraItem);
+
             lblDetalhe = new Label();
             lblDetalhe.Font = new Font("Segoe UI", 9.5f);
             lblDetalhe.ForeColor = Tema.TextoSuave;
@@ -94,18 +101,29 @@ namespace AutoInstall
             int m = Math.Max(28, Math.Min(60, w / 16));
             int larguraUtil = w - m * 2;
 
-            lblFase.SetBounds(m, 18, larguraUtil, 40);
-            lblContagens.SetBounds(m, 62, larguraUtil, 26);
-            lblEtapa.SetBounds(m, 106, larguraUtil, 24);
-            barra.SetBounds(m, 138, larguraUtil, 30);
-            lblDetalhe.SetBounds(m, 176, larguraUtil, 22);
+            lblFase.SetBounds(m, 14, larguraUtil, 36);
+            lblContagens.SetBounds(m, 52, larguraUtil, 24);
+            lblEtapa.SetBounds(m, 84, larguraUtil, 24);
+            barra.SetBounds(m, 112, larguraUtil, 26);
+
+            int topoLog;
+            if (barraItem != null && barraItem.Visible)
+            {
+                barraItem.SetBounds(m, 144, larguraUtil, 20);
+                lblDetalhe.SetBounds(m, 170, larguraUtil, 24);
+                topoLog = 202;
+            }
+            else
+            {
+                lblDetalhe.SetBounds(m, 144, larguraUtil, 24);
+                topoLog = 176;
+            }
 
             int yBase = h - 48;
             btnParar.SetBounds(w - m - 124, yBase, 124, 34);
             btnPausar.SetBounds(btnParar.Left - 14 - 124, yBase, 124, 34);
             lblAviso.SetBounds(m, yBase - 2, Math.Max(180, btnPausar.Left - m - 14), 38);
 
-            int topoLog = 210;
             caixaLog.SetBounds(m, topoLog, larguraUtil, Math.Max(100, yBase - topoLog - 14));
         }
 
@@ -218,14 +236,43 @@ namespace AutoInstall
             });
         }
 
+        public void ProgressoItem(int pctItem, string textoItem)
+        {
+            NoUi(delegate
+            {
+                bool mudouVis = !barraItem.Visible;
+                barraItem.Visible = true;
+                barraItem.Valor = pctItem;
+                barraItem.TextoCentro = textoItem;
+                if (mudouVis) ReorganizarLayout();
+            });
+        }
+
+        public void LimparItem()
+        {
+            NoUi(delegate
+            {
+                bool mudouVis = barraItem.Visible;
+                barraItem.Visible = false;
+                barraItem.Valor = 0;
+                barraItem.TextoCentro = null;
+                if (mudouVis) ReorganizarLayout();
+            });
+        }
+
         public void Limpar()
         {
             NoUi(delegate
             {
                 caixaLog.Clear();
                 barra.Valor = 0;
+                barra.TextoCentro = null;
+                barraItem.Visible = false;
+                barraItem.Valor = 0;
+                barraItem.TextoCentro = null;
                 lblDetalhe.Text = "";
                 lblContagens.Text = "";
+                ReorganizarLayout();
                 AtualizarBotoes();
             });
         }
@@ -620,14 +667,14 @@ namespace AutoInstall
             if (e.ModoOusado)
             {
                 sb.AppendLine("  • Ao final (modo \"Sou ousado\"): o plano de desempenho máximo FICA na");
-                sb.AppendLine("    máquina - nada desliga, suspende ou hiberna.");
+                sb.AppendLine("    máquina — discos, suspensão e hibernação nunca desligam.");
                 sb.AppendLine(e.ProtetorConfigurado
-                    ? string.Format("  • Protetor de tela {0} configurado para {1} minutos, que preserva",
-                          ProtetorTela.NOME, ProtetorTela.MINUTOS)
-                    : "  • ATENÇÃO: não consegui configurar o protetor de tela. Com a tela sempre");
+                    ? string.Format("  • Apenas o monitor desliga automaticamente após {0} minutos de",
+                          Energia.MINUTOS_MONITOR_OUSADO)
+                    : "  • ATENÇÃO: não consegui configurar o desligamento automático do monitor.");
                 sb.AppendLine(e.ProtetorConfigurado
-                    ? "    o monitor durante a ociosidade."
-                    : "    ligada, configure um protetor de tela à mão.");
+                    ? "    inatividade, preservando a vida útil da tela e economizando energia."
+                    : "    Ajuste o tempo de desligamento do monitor em Opções de Energia.");
                 sb.AppendLine("  • Para voltar ao normal: Configurações > Sistema > Energia.");
             }
             else

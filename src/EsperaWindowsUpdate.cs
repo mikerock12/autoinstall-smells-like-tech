@@ -16,10 +16,19 @@ namespace AutoInstall
             Action abortar, ControleExecucao controle, TimeSpan limiteSemProgresso,
             Action<string> status, Action<string> log = null, string operacao = "Operação")
         {
+            AguardarComTick(concluido, progresso, abortar, controle, limiteSemProgresso,
+                status, log, operacao, null);
+        }
+
+        public static void AguardarComTick(Func<bool> concluido, Func<string> progresso,
+            Action abortar, ControleExecucao controle, TimeSpan limiteSemProgresso,
+            Action<string> status, Action<string> log, string operacao,
+            Action<TimeSpan, TimeSpan> aoTick)
+        {
             var relogio = Stopwatch.StartNew();
             Aguardar(concluido, progresso, abortar, controle, limiteSemProgresso,
                 TimeSpan.FromSeconds(60), status, delegate { return relogio.Elapsed; },
-                delegate { Thread.Sleep(1000); }, log, operacao);
+                delegate { Thread.Sleep(1000); }, log, operacao, aoTick);
         }
 
         // Relogio e espera injetados para testar timeouts sem esperar minutos.
@@ -27,6 +36,15 @@ namespace AutoInstall
             Action abortar, ControleExecucao controle, TimeSpan limiteSemProgresso,
             TimeSpan prazoAborto, Action<string> status, Func<TimeSpan> agora, Action esperar,
             Action<string> log = null, string operacao = "Operação")
+        {
+            Aguardar(concluido, progresso, abortar, controle, limiteSemProgresso,
+                prazoAborto, status, agora, esperar, log, operacao, null);
+        }
+
+        internal static void Aguardar(Func<bool> concluido, Func<string> progresso,
+            Action abortar, ControleExecucao controle, TimeSpan limiteSemProgresso,
+            TimeSpan prazoAborto, Action<string> status, Func<TimeSpan> agora, Action esperar,
+            Action<string> log, string operacao, Action<TimeSpan, TimeSpan> aoTick)
         {
             TimeSpan inicio = agora(), ultimaMudanca = inicio, ultimoAviso = inicio;
             TimeSpan pediuAbortoEm = inicio;
@@ -67,6 +85,11 @@ namespace AutoInstall
                         if (status != null) status(mensagem);
                         if (log != null) log(mensagem);
                         abortar();
+                    }
+                    else if (aoTick != null)
+                    {
+                        try { aoTick(tempo - inicio, tempo - ultimaMudanca); }
+                        catch { }
                     }
                 }
 

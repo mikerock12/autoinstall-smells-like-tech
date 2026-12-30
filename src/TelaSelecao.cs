@@ -164,9 +164,9 @@ namespace AutoInstall
 
             // ---- Como a maquina fica no fim ----
             cartaoOusado = new CartaoEtapa("", "Sou ousado",
-                "Ao terminar, deixa o plano de energia no desempenho máximo — nada desliga, suspende " +
-                "ou hiberna — e o protetor de tela Faixas em " + ProtetorTela.MINUTOS +
-                " min, que preserva o monitor. Desmarcado, aplica o plano Equilibrado (padrão).");
+                "Ao terminar, mantém o plano de energia no desempenho máximo (discos, suspensão e " +
+                "hibernação nunca desligam) e desliga apenas o monitor após " + Energia.MINUTOS_MONITOR_OUSADO +
+                " min, preservando a vida útil da tela e economizando energia. Desmarcado, aplica Equilibrado.");
             cartaoOusado.Marcado = true;
             cartaoOusado.Height = 90;
             cartaoOusado.AoMudar += delegate { AtualizarResumo(); };
@@ -742,7 +742,7 @@ namespace AutoInstall
             if (cartaoUpgrade.Marcado) partes.Add("atualização geral");
 
             string fim = cartaoOusado.Marcado
-                ? "   Ao fim: desempenho máximo + protetor de tela."
+                ? "   Ao fim: desempenho máximo + monitor desliga em " + Energia.MINUTOS_MONITOR_OUSADO + " min."
                 : "   Ao fim: plano Equilibrado (padrão).";
 
             if (partes.Count == 0)
